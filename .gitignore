@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Environment files (secrets). Only the template is committed.
+.env
+.env.*
+!.env.example
+
+# Build output
+dist/
+build/
+.vite/
+*.tsbuildinfo
+
+# Prisma generated client (regenerated from schema)
+backend/src/generated/
+
+# Test and coverage output
+coverage/
+.vitest/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Editor / OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
