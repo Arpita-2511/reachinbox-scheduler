@@ -1,0 +1,80 @@
+# Local development infrastructure for ReachInbox Scheduler.
+# Values are read from the root .env file (copy .env.example to .env first).
+# All ports are bound to 127.0.0.1 so nothing is exposed to your network.
+# Host ports avoid the local PostgreSQL service that already uses 5432.
+
+name: reachinbox
+
+services:
+  postgres:
+    image: postgres:17.11-alpine
+    container_name: reachinbox-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-reachinbox}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env file}
+      POSTGRES_DB: ${POSTGRES_DB:-reachinbox}
+    ports:
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Runs only when the data volume is first created.
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  redis:
+    image: redis:7.4.11-alpine
+    container_name: reachinbox-redis
+    restart: unless-stopped
+    # appendonly: delayed BullMQ jobs survive container restarts.
+    # noeviction: required by BullMQ; Redis must never silently drop job keys.
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --maxmemory-policy
+      - noeviction
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-6380}:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  elasticsearch:
+    image: elasticsearch:9.5.5
+    container_name: reachinbox-elasticsearch
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      # Development only: security disabled, reachable from localhost only.
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+      # Stops ES from making indices read-only when the laptop disk is nearly full.
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+    mem_limit: 1536m
+    ports:
+      - "127.0.0.1:${ELASTICSEARCH_HOST_PORT:-9200}:9200"
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 60s
+
+volumes:
+  pgdata:
+  redisdata:
+  esdata:
