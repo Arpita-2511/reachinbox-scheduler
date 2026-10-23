@@ -1,0 +1,208 @@
+// ReachInbox Scheduler database schema. See docs/schema.md for the rationale.
+// Email addresses are stored lower-cased by the application (normalised on input),
+// so plain unique constraints are case-insensitive in practice.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// Lifecycle of one email (one recipient). See docs/schema.md for allowed transitions.
+enum EmailStatus {
+  SCHEDULED
+  PROCESSING
+  DEFERRED
+  SENT
+  FAILED
+  /// SMTP may have accepted the message but the result was never recorded; never resent automatically.
+  UNKNOWN
+  CANCELLED
+}
+
+enum OutboxKind {
+  ENQUEUE_EMAIL
+  INDEX_EMAIL
+}
+
+model User {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  /// Google account subject id. Null only for the seeded development user.
+  googleSub String?  @unique @map("google_sub")
+  email     String   @unique
+  name      String
+  avatarUrl String?  @map("avatar_url")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  senders         SenderAccount[]
+  batches         EmailBatch[]
+  emails          Email[]
+  slackConnection SlackConnection?
+
+  @@map("users")
+}
+
+model SenderAccount {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  displayName String   @map("display_name")
+  fromEmail   String   @map("from_email")
+  smtpHost    String   @map("smtp_host")
+  smtpPort    Int      @map("smtp_port")
+  smtpSecure  Boolean  @default(false) @map("smtp_secure")
+  smtpUser    String   @map("smtp_user")
+  /// AES-256-GCM encrypted SMTP password (see src/lib/crypto.ts).
+  smtpPassEnc Bytes    @map("smtp_pass_enc")
+  /// Optional per-sender cap; the effective cap never exceeds MAX_EMAILS_PER_HOUR_PER_SENDER.
+  hourlyLimit Int?     @map("hourly_limit")
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  batches         EmailBatch[]
+  emails          Email[]
+  rateLimitEvents RateLimitEvent[]
+
+  @@unique([userId, fromEmail])
+  @@index([userId])
+  @@map("sender_accounts")
+}
+
+model EmailBatch {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  senderId       String   @map("sender_id") @db.Uuid
+  subject        String
+  body           String
+  startAt        DateTime @map("start_at") @db.Timestamptz(3)
+  delayBetweenMs Int      @map("delay_between_ms")
+  hourlyLimit    Int      @map("hourly_limit")
+  recipientCount Int      @map("recipient_count")
+  /// Client-supplied key; repeating a request with the same key returns the existing batch.
+  idempotencyKey String?  @map("idempotency_key")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user   User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sender SenderAccount @relation(fields: [senderId], references: [id], onDelete: Restrict)
+  emails Email[]
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, createdAt])
+  @@map("email_batches")
+}
+
+model Email {
+  id            String      @id @default(uuid(7)) @db.Uuid
+  batchId       String      @map("batch_id") @db.Uuid
+  userId        String      @map("user_id") @db.Uuid
+  senderId      String      @map("sender_id") @db.Uuid
+  toEmail       String      @map("to_email")
+  status        EmailStatus @default(SCHEDULED)
+  /// Originally planned send time (start time + position * delay).
+  scheduledAt   DateTime    @map("scheduled_at") @db.Timestamptz(3)
+  /// Set when the email is deferred by a rate limit or waiting for a retry.
+  nextAttemptAt DateTime?   @map("next_attempt_at") @db.Timestamptz(3)
+  attempts      Int         @default(0)
+  /// While PROCESSING: the worker's claim expires at this time.
+  leaseUntil    DateTime?   @map("lease_until") @db.Timestamptz(3)
+  messageId     String?     @map("message_id")
+  previewUrl    String?     @map("preview_url")
+  lastError     String?     @map("last_error")
+  sentAt        DateTime?   @map("sent_at") @db.Timestamptz(3)
+  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  batch  EmailBatch    @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  user   User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sender SenderAccount @relation(fields: [senderId], references: [id], onDelete: Restrict)
+  events EmailEvent[]
+
+  @@unique([batchId, toEmail])
+  @@index([userId, status, scheduledAt])
+  @@index([status, nextAttemptAt])
+  @@index([senderId])
+  @@map("emails")
+}
+
+/// Append-only audit trail of status changes and notable events per email.
+model EmailEvent {
+  id         BigInt       @id @default(autoincrement())
+  emailId    String       @map("email_id") @db.Uuid
+  type       String
+  fromStatus EmailStatus? @map("from_status")
+  toStatus   EmailStatus? @map("to_status")
+  detail     Json?
+  createdAt  DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  email Email @relation(fields: [emailId], references: [id], onDelete: Cascade)
+
+  @@index([emailId, createdAt])
+  @@map("email_events")
+}
+
+/// Transactional outbox: written in the same transaction as the data it describes,
+/// then published to BullMQ / Elasticsearch by the worker. Recovers from crashes between the two.
+model OutboxMessage {
+  id          BigInt     @id @default(autoincrement())
+  kind        OutboxKind
+  payload     Json
+  availableAt DateTime   @default(now()) @map("available_at") @db.Timestamptz(3)
+  publishedAt DateTime?  @map("published_at") @db.Timestamptz(3)
+  attempts    Int        @default(0)
+  lastError   String?    @map("last_error")
+  createdAt   DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([publishedAt, availableAt])
+  @@map("outbox")
+}
+
+model SlackConnection {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  userId        String   @unique @map("user_id") @db.Uuid
+  teamId        String   @map("team_id")
+  teamName      String   @map("team_name")
+  channelId     String?  @map("channel_id")
+  channelName   String?  @map("channel_name")
+  /// AES-256-GCM encrypted bot token.
+  botTokenEnc   Bytes    @map("bot_token_enc")
+  /// AES-256-GCM encrypted incoming-webhook URL.
+  webhookUrlEnc Bytes?   @map("webhook_url_enc")
+  scopes        String
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("slack_connections")
+}
+
+/// One row per sender per hour window in which the hourly limit was reached.
+/// The unique constraint guarantees at most one Slack notification per sender per window.
+model RateLimitEvent {
+  id          BigInt    @id @default(autoincrement())
+  senderId    String    @map("sender_id") @db.Uuid
+  windowStart DateTime  @map("window_start") @db.Timestamptz(3)
+  limitValue  Int       @map("limit_value")
+  notifiedAt  DateTime? @map("notified_at") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  sender SenderAccount @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@unique([senderId, windowStart])
+  @@map("rate_limit_events")
+}
+
+/// express-session storage, in the column layout connect-pg-simple expects.
+model Session {
+  sid    String   @id @db.VarChar
+  sess   Json
+  expire DateTime @db.Timestamptz(6)
+
+  @@index([expire])
+  @@map("sessions")
+}

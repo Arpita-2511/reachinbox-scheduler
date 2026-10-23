@@ -8,10 +8,20 @@
     "node": ">=22.12"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
-    "build": "tsc",
+    "postinstall": "prisma generate",
+    "dev:api": "tsx watch src/api/server.ts",
+    "start:api": "node dist/api/server.js",
+    "typecheck": "prisma generate && tsc --noEmit",
+    "build": "prisma generate && tsc -p tsconfig.build.json",
     "check:infra": "tsx src/scripts/check-infra.ts",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "db:migrate:dev": "prisma migrate dev",
+    "db:status": "prisma migrate status",
+    "db:seed": "prisma db seed",
+    "test": "npm run test:unit && npm run test:integration",
+    "test:unit": "node --import tsx --test --test-reporter=spec --test-concurrency=1 \"test/unit/**/*.test.ts\"",
+    "test:integration": "tsx test/setup-test-database.ts && node --import tsx --test --test-reporter=spec --test-concurrency=1 \"test/integration/**/*.test.ts\""
   },
   "keywords": [],
   "author": "",
@@ -22,17 +32,24 @@
     "@prisma/client": "7.10.1",
     "@slack/web-api": "^8.2.0",
     "bullmq": "^6.4.0",
+    "connect-pg-simple": "10.0.0",
+    "cors": "2.8.6",
     "dotenv": "^18.0.9",
     "express": "^5.3.0",
     "express-session": "^1.19.0",
+    "helmet": "8.3.0",
     "ioredis": "^6.0.0",
     "nodemailer": "^10.2.1",
     "passport": "^0.7.0",
     "passport-google-oauth20": "^2.0.0",
     "pg": "^8.23.1",
+    "pino": "10.4.0",
+    "pino-http": "11.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/connect-pg-simple": "7.0.3",
+    "@types/cors": "2.8.19",
     "@types/express": "^5.0.6",
     "@types/express-session": "^1.19.0",
     "@types/node": "^26.6.5",
@@ -40,7 +57,9 @@
     "@types/passport": "^1.0.17",
     "@types/passport-google-oauth20": "^2.0.17",
     "@types/pg": "^8.23.1",
+    "@types/supertest": "7.2.1",
     "prisma": "7.10.1",
+    "supertest": "7.3.1",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   }
