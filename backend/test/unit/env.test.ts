@@ -71,3 +71,48 @@ describe('parseEnv', () => {
     assert.equal(parseEnv(validRawEnv({ DEV_LOGIN_ENABLED: 'true', NODE_ENV: 'production' })).devLoginEnabled, false);
   });
 });
+
+describe('rate-limit and concurrency configuration', () => {
+  it('applies the documented defaults', () => {
+    const config = parseEnv(validRawEnv());
+    assert.equal(config.workerConcurrency, 5);
+    assert.deepEqual(config.rateLimits, {
+      minDelayBetweenEmailsMs: 2000,
+      maxPerSenderPerWindow: 50,
+      maxGlobalPerWindow: 0,
+      windowMs: 3_600_000,
+    });
+  });
+
+  it('accepts valid overrides, including the boundary values', () => {
+    const config = parseEnv(validRawEnv({
+      WORKER_CONCURRENCY: '50',
+      MIN_DELAY_BETWEEN_EMAILS_MS: '0',
+      MAX_EMAILS_PER_HOUR_PER_SENDER: '100000',
+      MAX_EMAILS_PER_HOUR: '1000000',
+      RATE_LIMIT_WINDOW_MS: '1000',
+    }));
+    assert.equal(config.workerConcurrency, 50);
+    assert.deepEqual(config.rateLimits, { minDelayBetweenEmailsMs: 0, maxPerSenderPerWindow: 100_000, maxGlobalPerWindow: 1_000_000, windowMs: 1000 });
+    const upper = parseEnv(validRawEnv({ WORKER_CONCURRENCY: '1', MIN_DELAY_BETWEEN_EMAILS_MS: '3600000', MAX_EMAILS_PER_HOUR_PER_SENDER: '1', RATE_LIMIT_WINDOW_MS: '86400000' }));
+    assert.equal(upper.rateLimits.minDelayBetweenEmailsMs, 3_600_000);
+    assert.equal(upper.rateLimits.windowMs, 86_400_000);
+  });
+
+  it('rejects out-of-range and non-integer values, naming the variable', () => {
+    const cases: Record<string, string> = {
+      WORKER_CONCURRENCY: '0',
+      MIN_DELAY_BETWEEN_EMAILS_MS: '-1',
+      MAX_EMAILS_PER_HOUR_PER_SENDER: '0',
+      MAX_EMAILS_PER_HOUR: '1000001',
+      RATE_LIMIT_WINDOW_MS: '999',
+    };
+    for (const [name, value] of Object.entries(cases)) {
+      const err = configErrorFor({ [name]: value });
+      assert.match(err.message, new RegExp(`${name}:`), name);
+    }
+    for (const [name, value] of [['WORKER_CONCURRENCY', '51'], ['RATE_LIMIT_WINDOW_MS', '86400001'], ['MIN_DELAY_BETWEEN_EMAILS_MS', '2.5'], ['MAX_EMAILS_PER_HOUR_PER_SENDER', 'lots']] as const) {
+      assert.match(configErrorFor({ [name]: value }).message, new RegExp(`${name}:`), `${name}=${value}`);
+    }
+  });
+});

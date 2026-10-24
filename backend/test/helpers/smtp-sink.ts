@@ -33,6 +33,7 @@ export async function startSmtpSink(policy: SinkPolicy = () => 'accept'): Promis
     authOptional: true,
     logger: false,
     closeTimeout: 500,
+    disableReverseLookup: true, // no DNS lookup per connection: keeps local SMTP fast
     onAuth: (_auth, _session, callback) => callback(null, { user: 'test' }),
     onData(stream, _session, callback) {
       const chunks: Buffer[] = [];

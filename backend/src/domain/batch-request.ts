@@ -29,6 +29,10 @@ export function createBatchRequestSchema(now: () => number = Date.now) {
       scheduledAt: z.iso
         .datetime({ offset: true, error: 'Must be an ISO 8601 date-time with a timezone, e.g. 2026-10-24T10:00:00Z' })
         .transform((value) => new Date(value)),
+      /** Gap between consecutive emails of this batch. Never below the sender-wide minimum. */
+      delayBetweenMs: z.number({ error: 'Must be a number of milliseconds' }).int('Must be a whole number of milliseconds').min(0, 'Must not be negative').max(3_600_000, 'Must be at most 1 hour (3600000 ms)').optional(),
+      /** Sends per rate-limit window for this batch. Checked against the sender's limit by the service. */
+      hourlyLimit: z.number({ error: 'Must be a number' }).int('Must be a whole number').min(1, 'Must be at least 1').max(100_000, 'Must be at most 100000').optional(),
     })
     .superRefine((input, ctx) => {
       // zod still runs this when a field failed validation, so values may be unparsed here.

@@ -4,7 +4,9 @@ import { AppError, notFound } from '../lib/errors.js';
 import type { Logger } from '../lib/logger.js';
 import { assertOwned } from '../lib/ownership.js';
 import type { EmailEnqueuer, EmailToEnqueue } from '../queue/email-queue.js';
+import type { RateLimitConfig } from '../config/env.js';
 import type { CreateBatchRequest } from './batch-request.js';
+import { effectiveBatchDelay, senderWindowLimit } from './rate-limit-policy.js';
 
 const EMAIL_STATUSES = ['SCHEDULED', 'PROCESSING', 'DEFERRED', 'SENT', 'FAILED', 'UNKNOWN', 'CANCELLED'] as const;
 export type StatusCounts = Record<EmailStatus, number>;
@@ -31,6 +33,10 @@ export interface BatchSummaryDto {
   subject: string;
   scheduledAt: Date;
   recipientCount: number;
+  /** Effective gap between consecutive emails of this batch (ms). */
+  delayBetweenMs: number;
+  /** Effective sends per rate-limit window for this batch. */
+  hourlyLimit: number;
   sender: { id: string; displayName: string; fromEmail: string };
   statusCounts: StatusCounts;
   createdAt: Date;
@@ -108,11 +114,12 @@ export interface BatchServiceDeps {
   prisma: PrismaClient;
   enqueuer: EmailEnqueuer;
   logger: Logger;
+  rateLimits: Pick<RateLimitConfig, 'minDelayBetweenEmailsMs' | 'maxPerSenderPerWindow'>;
 }
 
 export type BatchService = ReturnType<typeof createBatchService>;
 
-export function createBatchService({ prisma, enqueuer, logger }: BatchServiceDeps) {
+export function createBatchService({ prisma, enqueuer, logger, rateLimits }: BatchServiceDeps) {
   async function statusCounts(batchIds: string[]): Promise<Map<string, StatusCounts>> {
     const rows = await prisma.email.groupBy({ by: ['batchId', 'status'], where: { batchId: { in: batchIds } }, _count: { _all: true } });
     const result = new Map(batchIds.map((id) => [id, emptyCounts()]));
@@ -151,6 +158,12 @@ export function createBatchService({ prisma, enqueuer, logger }: BatchServiceDep
       existing.subject === input.subject &&
       existing.body === input.body &&
       existing.startAt.getTime() === input.scheduledAt.getTime() &&
+      // An omitted delay is not compared: its effective value depends on the configuration at
+      // creation time (and was stored as 0 before Phase 5), so a recomputed value may differ.
+      (input.delayBetweenMs === undefined ||
+        existing.delayBetweenMs === input.delayBetweenMs ||
+        existing.delayBetweenMs === effectiveBatchDelay(input.delayBetweenMs, rateLimits)) &&
+      (input.hourlyLimit === undefined || input.hourlyLimit === existing.hourlyLimit) &&
       (input.senderId === undefined || input.senderId === existing.senderId);
     if (!same) {
       throw new AppError(409, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was already used for a different request');
@@ -244,6 +257,16 @@ export function createBatchService({ prisma, enqueuer, logger }: BatchServiceDep
       if (previous) return { batch: previous, created: false };
     }
     const sender = await resolveSender(userId, input.senderId);
+    const senderLimit = senderWindowLimit(sender.hourlyLimit, rateLimits);
+    if (input.hourlyLimit !== undefined && input.hourlyLimit > senderLimit) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Request validation failed', [
+        { path: 'hourlyLimit', message: `Must not exceed this sender's limit of ${senderLimit} per window` },
+      ]);
+    }
+    const delayBetweenMs = effectiveBatchDelay(input.delayBetweenMs, rateLimits);
+    const hourlyLimit = input.hourlyLimit ?? senderLimit;
+    // Emails are planned in recipient order, one gap apart; the worker's rate limiter may defer them further.
+    const plannedAt = (index: number) => new Date(input.scheduledAt.getTime() + index * delayBetweenMs);
 
     let saved: { batchId: string; jobs: EmailToEnqueue[]; outboxIds: bigint[] };
     try {
@@ -257,20 +280,19 @@ export function createBatchService({ prisma, enqueuer, logger }: BatchServiceDep
               subject: input.subject,
               body: input.body,
               startAt: input.scheduledAt,
-              // Pacing and hourly limits are configured in Phase 5; 0 means "not configured".
-              delayBetweenMs: 0,
-              hourlyLimit: 0,
+              delayBetweenMs,
+              hourlyLimit,
               recipientCount: input.recipients.length,
               idempotencyKey: idempotencyKey ?? null,
             },
           });
           const emails = await tx.email.createManyAndReturn({
-            data: input.recipients.map((toEmail) => ({
+            data: input.recipients.map((toEmail, index) => ({
               batchId: batch.id,
               userId,
               senderId: sender.id,
               toEmail,
-              scheduledAt: input.scheduledAt,
+              scheduledAt: plannedAt(index),
             })),
             select: { id: true, scheduledAt: true },
           });
@@ -323,6 +345,8 @@ export function createBatchService({ prisma, enqueuer, logger }: BatchServiceDep
       body: batch.body,
       scheduledAt: batch.startAt,
       recipientCount: batch.recipientCount,
+      delayBetweenMs: batch.delayBetweenMs,
+      hourlyLimit: batch.hourlyLimit,
       sender: batch.sender,
       statusCounts: counts,
       createdAt: batch.createdAt,
@@ -348,6 +372,8 @@ export function createBatchService({ prisma, enqueuer, logger }: BatchServiceDep
         subject: b.subject,
         scheduledAt: b.startAt,
         recipientCount: b.recipientCount,
+        delayBetweenMs: b.delayBetweenMs,
+        hourlyLimit: b.hourlyLimit,
         sender: b.sender,
         statusCounts: counts.get(b.id) ?? emptyCounts(),
         createdAt: b.createdAt,

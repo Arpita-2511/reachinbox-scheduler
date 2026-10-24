@@ -46,6 +46,13 @@ const envSchema = z.object({
   // At least 500 ms so jittered retries stay above the worker's 250 ms early-claim tolerance.
   SEND_BACKOFF_MS: z.coerce.number().int().min(500).max(3_600_000).default(5000),
   RECONCILE_INTERVAL_MS: z.coerce.number().int().min(1000).max(86_400_000).default(300_000),
+  WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(50).default(5),
+  MIN_DELAY_BETWEEN_EMAILS_MS: z.coerce.number().int().min(0).max(3_600_000).default(2000),
+  MAX_EMAILS_PER_HOUR_PER_SENDER: z.coerce.number().int().min(1).max(100_000).default(50),
+  // 0 disables the global cap; sender and batch limits still apply.
+  MAX_EMAILS_PER_HOUR: z.coerce.number().int().min(0).max(1_000_000).default(0),
+  // Length of a rate-limit window. One hour in production; shorter only for tests and demos.
+  RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).max(86_400_000).default(3_600_000),
 });
 
 export interface AppConfig {
@@ -75,6 +82,20 @@ export interface AppConfig {
   sendBackoffMs: number;
   /** How often the worker re-checks PostgreSQL against Redis (missing jobs, expired claims). */
   reconcileIntervalMs: number;
+  /** Jobs each email worker process handles in parallel. */
+  workerConcurrency: number;
+  rateLimits: RateLimitConfig;
+}
+
+export interface RateLimitConfig {
+  /** Minimum gap between any two sends from the same sender (all batches). */
+  minDelayBetweenEmailsMs: number;
+  /** Sends allowed per sender per window (a sender's own `hourly_limit` can only lower it). */
+  maxPerSenderPerWindow: number;
+  /** Sends allowed across all senders per window; 0 = no global cap. */
+  maxGlobalPerWindow: number;
+  /** Window length; windows start at multiples of it since the Unix epoch (UTC). */
+  windowMs: number;
 }
 
 export class ConfigError extends Error {
@@ -134,5 +155,12 @@ export function parseEnv(raw: NodeJS.ProcessEnv): AppConfig {
     sendMaxAttempts: env.SEND_MAX_ATTEMPTS,
     sendBackoffMs: env.SEND_BACKOFF_MS,
     reconcileIntervalMs: env.RECONCILE_INTERVAL_MS,
+    workerConcurrency: env.WORKER_CONCURRENCY,
+    rateLimits: {
+      minDelayBetweenEmailsMs: env.MIN_DELAY_BETWEEN_EMAILS_MS,
+      maxPerSenderPerWindow: env.MAX_EMAILS_PER_HOUR_PER_SENDER,
+      maxGlobalPerWindow: env.MAX_EMAILS_PER_HOUR,
+      windowMs: env.RATE_LIMIT_WINDOW_MS,
+    },
   };
 }

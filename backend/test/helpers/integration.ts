@@ -15,6 +15,19 @@ loadDotenvFile();
 
 export const TEST_ADMIN_EMAIL = 'admin@test.local';
 
+/**
+ * Isolated rate-limit settings for tests (never the developer's .env): a small sender gap and
+ * generous limits, so tests that are not about limits are not slowed or deferred by them.
+ * Rate-limit tests set their own, deliberately small limits.
+ */
+export const TEST_RATE_LIMIT_ENV = {
+  WORKER_CONCURRENCY: '5',
+  MIN_DELAY_BETWEEN_EMAILS_MS: '100',
+  MAX_EMAILS_PER_HOUR_PER_SENDER: '10000',
+  MAX_EMAILS_PER_HOUR: '0',
+  RATE_LIMIT_WINDOW_MS: '3600000',
+} as const;
+
 /** Returns TEST_DATABASE_URL, refusing anything that is not clearly a test database. */
 export function testDatabaseUrl(): string {
   const url = process.env.TEST_DATABASE_URL;
@@ -43,6 +56,7 @@ export function integrationConfig(overrides: Record<string, string> = {}): AppCo
     ENCRYPTION_KEY: TEST_ENCRYPTION_KEY,
     ADMIN_EMAILS: TEST_ADMIN_EMAIL,
     DEV_LOGIN_ENABLED: 'true',
+    ...TEST_RATE_LIMIT_ENV,
     ...overrides,
   });
 }
@@ -98,8 +112,8 @@ export function createSender(
 }
 
 /** API app wired to the test database with an in-memory session store. */
-export function createTestApp(db: Database, enqueuer: EmailEnqueuer) {
-  const config = integrationConfig();
+export function createTestApp(db: Database, enqueuer: EmailEnqueuer, configOverrides: Record<string, string> = {}) {
+  const config = integrationConfig(configOverrides);
   const ok = async () => 'ok';
   return createApp({
     config,

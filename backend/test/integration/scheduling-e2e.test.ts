@@ -7,6 +7,7 @@ import { createLogger } from '../../src/lib/logger.js';
 import { createEmailQueue, createQueueEnqueuer, EMAIL_SEND_QUEUE, emailJobId, type EmailJobData } from '../../src/queue/email-queue.js';
 import { createEmailJobHandler } from '../../src/worker/email-job-handler.js';
 import { createEmailSendProcessor } from '../../src/worker/email-send-processor.js';
+import { createSendSlotLimiter } from '../../src/rate-limit/send-slot-limiter.js';
 import { FakeMailer } from '../helpers/fakes.js';
 import {
   createTestApp,
@@ -33,6 +34,8 @@ before(async () => {
   await queue.obliterate({ force: true }); // test Redis DB only
   const processEmail = createEmailSendProcessor({
     prisma: db.prisma, mailer, secretBox: testSecretBox, logger, processingLeaseMs: 60_000, retry: { maxAttempts: 3, baseDelayMs: 100 },
+    limiter: createSendSlotLimiter(producer, { windowMs: 3_600_000, maxGlobalPerWindow: 0, keyPrefix: `test:rl:e2e:${Date.now()}:` }),
+    rateLimits: { minDelayBetweenEmailsMs: 100, maxPerSenderPerWindow: 10_000, maxGlobalPerWindow: 0, windowMs: 3_600_000 },
   });
   worker = new Worker<EmailJobData>(EMAIL_SEND_QUEUE, createEmailJobHandler(processEmail), { connection: workerConnection, concurrency: 1 });
   await worker.waitUntilReady();

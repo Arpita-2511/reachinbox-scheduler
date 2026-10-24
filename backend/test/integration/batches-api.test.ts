@@ -52,7 +52,12 @@ describe('POST /api/batches', () => {
     assert.equal(batch.sender.id, alice.sender.id);
     assert.equal(batch.statusCounts.SCHEDULED, 2);
     assert.deepEqual(batch.emails.map((e: { toEmail: string }) => e.toEmail), ['lead1@example.com', 'lead2@example.com']);
-    assert.ok(batch.emails.every((e: { status: string; scheduledAt: string }) => e.status === 'SCHEDULED' && e.scheduledAt === new Date(body.scheduledAt).toISOString()));
+    // Planned one gap apart in recipient order (default gap = the sender-wide minimum, 100 ms in tests).
+    const start = Date.parse(body.scheduledAt);
+    assert.equal(batch.delayBetweenMs, 100);
+    assert.equal(batch.hourlyLimit, 10000, 'defaults to the sender limit');
+    assert.ok(batch.emails.every((e: { status: string }) => e.status === 'SCHEDULED'));
+    assert.deepEqual(batch.emails.map((e: { scheduledAt: string }) => Date.parse(e.scheduledAt) - start), [0, 100]);
 
     assert.equal(await prisma.emailBatch.count(), 1);
     assert.equal(await prisma.email.count({ where: { status: 'SCHEDULED' } }), 2);
@@ -61,7 +66,8 @@ describe('POST /api/batches', () => {
 
     const emailIds = batch.emails.map((e: { id: string }) => e.id).sort();
     assert.deepEqual(enqueuer.jobs.map((j) => j.emailId).sort(), emailIds);
-    assert.ok(enqueuer.jobs.every((j) => j.sendAt.toISOString() === new Date(body.scheduledAt).toISOString()));
+    const plannedById = new Map(batch.emails.map((e: { id: string; scheduledAt: string }) => [e.id, Date.parse(e.scheduledAt)]));
+    assert.ok(enqueuer.jobs.every((j) => j.sendAt.getTime() === plannedById.get(j.emailId)), 'each job delayed to its own planned time');
   });
 
   it('requires authentication', async () => {
@@ -122,6 +128,46 @@ describe('POST /api/batches', () => {
 });
 
 describe('idempotency', () => {
+  it('replays a batch created before Phase 5 (stored delay 0) when the delay is omitted', async () => {
+    const body = validBody();
+    const legacy = await prisma.emailBatch.create({
+      data: {
+        userId: alice.user.id, senderId: alice.sender.id, subject: body.subject, body: body.body,
+        startAt: new Date(body.scheduledAt), delayBetweenMs: 0, hourlyLimit: 0, recipientCount: 2, idempotencyKey: 'legacy-1',
+      },
+    });
+    await prisma.email.createMany({
+      data: ['lead1@example.com', 'lead2@example.com'].map((toEmail) => ({
+        batchId: legacy.id, userId: alice.user.id, senderId: alice.sender.id, toEmail, scheduledAt: new Date(body.scheduledAt),
+      })),
+    });
+    const agent = await signedInAgent(app, alice.user.email);
+    const replay = await agent.post('/api/batches').set('Idempotency-Key', 'legacy-1').send(body).expect(200);
+    assert.equal(replay.body.batch.id, legacy.id);
+    assert.equal(await prisma.emailBatch.count(), 1, 'no second batch created');
+    assert.equal(enqueuer.calls.length, 0, 'nothing re-enqueued');
+  });
+
+  it('replays with the delay omitted after MIN_DELAY_BETWEEN_EMAILS_MS changed, and still detects a changed explicit delay', async () => {
+    const body = validBody();
+    const created = await (await signedInAgent(app, alice.user.email)).post('/api/batches').set('Idempotency-Key', 'cfg-1').send(body).expect(201);
+    assert.equal(created.body.batch.delayBetweenMs, 100, 'stored with the minimum at creation time');
+
+    const laterApp = createTestApp(db, enqueuer, { MIN_DELAY_BETWEEN_EMAILS_MS: '300' }); // configuration changed
+    const agent = await signedInAgent(laterApp, alice.user.email);
+    const replay = await agent.post('/api/batches').set('Idempotency-Key', 'cfg-1').send(body).expect(200);
+    assert.equal(replay.body.batch.id, created.body.batch.id);
+
+    // An explicitly supplied delay is still compared.
+    const explicit = await agent.post('/api/batches').set('Idempotency-Key', 'cfg-2').send({ ...body, delayBetweenMs: 5000 }).expect(201);
+    const sameExplicit = await (await signedInAgent(createTestApp(db, enqueuer, { MIN_DELAY_BETWEEN_EMAILS_MS: '1000' }), alice.user.email))
+      .post('/api/batches').set('Idempotency-Key', 'cfg-2').send({ ...body, delayBetweenMs: 5000 }).expect(200);
+    assert.equal(sameExplicit.body.batch.id, explicit.body.batch.id);
+    const changed = await agent.post('/api/batches').set('Idempotency-Key', 'cfg-2').send({ ...body, delayBetweenMs: 6000 }).expect(409);
+    assert.equal(changed.body.error.code, 'IDEMPOTENCY_KEY_REUSED');
+    assert.equal(await prisma.emailBatch.count(), 2);
+  });
+
   it('returns the original batch (200) when the same Idempotency-Key is repeated', async () => {
     const agent = await signedInAgent(app, alice.user.email);
     const body = validBody();
@@ -273,5 +319,69 @@ describe('cancel and retry', () => {
     assert.equal(res.body.error.code, 'EMAIL_NOT_RETRYABLE');
     await prisma.email.update({ where: { id: emailId }, data: { status: 'SENT' } });
     await agent.post(`/api/emails/${emailId}/retry`).expect(409);
+  });
+});
+
+describe('batch spacing and hourly limit', () => {
+  it('stores the effective delay (never below the sender-wide minimum) and spaces emails by it', async () => {
+    const agent = await signedInAgent(app, alice.user.email);
+    const recipients = ['a@example.com', 'b@example.com', 'c@example.com'];
+    const slow = (await agent.post('/api/batches').send({ ...validBody(), recipients, delayBetweenMs: 5000, hourlyLimit: 20 }).expect(201)).body.batch;
+    assert.equal(slow.delayBetweenMs, 5000);
+    assert.equal(slow.hourlyLimit, 20);
+    const start = Date.parse(slow.scheduledAt);
+    assert.deepEqual(slow.emails.map((e: { toEmail: string; scheduledAt: string }) => [e.toEmail, Date.parse(e.scheduledAt) - start]), [
+      ['a@example.com', 0], ['b@example.com', 5000], ['c@example.com', 10000],
+    ]);
+    const stored = await prisma.emailBatch.findUniqueOrThrow({ where: { id: slow.id } });
+    assert.deepEqual([stored.delayBetweenMs, stored.hourlyLimit], [5000, 20]);
+
+    const belowMinimum = (await agent.post('/api/batches').send({ ...validBody(), recipients, delayBetweenMs: 10 }).expect(201)).body.batch;
+    assert.equal(belowMinimum.delayBetweenMs, 100, 'raised to the sender-wide minimum');
+    const zero = (await agent.post('/api/batches').send({ ...validBody(), recipients, delayBetweenMs: 0 }).expect(201)).body.batch;
+    assert.equal(zero.delayBetweenMs, 100);
+  });
+
+  it('rejects invalid delay and limit values, persisting nothing', async () => {
+    const agent = await signedInAgent(app, alice.user.email);
+    for (const [field, value] of [['delayBetweenMs', -1], ['delayBetweenMs', 1.5], ['delayBetweenMs', '2000'], ['delayBetweenMs', 3_600_001],
+      ['hourlyLimit', 0], ['hourlyLimit', -5], ['hourlyLimit', 2.5], ['hourlyLimit', 'ten']] as const) {
+      const res = await agent.post('/api/batches').send({ ...validBody(), [field]: value }).expect(400);
+      assert.equal(res.body.error.code, 'VALIDATION_ERROR');
+      assert.deepEqual(res.body.error.details.map((d: { path: string }) => d.path), [field], `${field}=${String(value)}`);
+    }
+    assert.equal(await prisma.emailBatch.count(), 0);
+    assert.equal(await prisma.outboxMessage.count(), 0);
+  });
+
+  it("enforces the sender's limit: the configured maximum, lowered by the sender's own hourly_limit", async () => {
+    const agent = await signedInAgent(app, alice.user.email);
+    await agent.post('/api/batches').send({ ...validBody(), hourlyLimit: 10000 }).expect(201);
+    const over = await agent.post('/api/batches').send({ ...validBody(), hourlyLimit: 10001 }).expect(400);
+    assert.deepEqual(over.body.error.details, [{ path: 'hourlyLimit', message: "Must not exceed this sender's limit of 10000 per window" }]);
+
+    await prisma.senderAccount.update({ where: { id: alice.sender.id }, data: { hourlyLimit: 25 } });
+    const defaulted = (await agent.post('/api/batches').send(validBody()).expect(201)).body.batch;
+    assert.equal(defaulted.hourlyLimit, 25, "defaults to the sender's own lower limit");
+    await agent.post('/api/batches').send({ ...validBody(), hourlyLimit: 26 }).expect(400);
+    assert.equal(await prisma.emailBatch.count(), 2, 'rejected requests created nothing');
+  });
+
+  it('treats the new fields as part of the idempotent request', async () => {
+    const agent = await signedInAgent(app, alice.user.email);
+    const body = { ...validBody(), delayBetweenMs: 3000, hourlyLimit: 40 };
+    const first = await agent.post('/api/batches').set('Idempotency-Key', 'spaced-1').send(body).expect(201);
+    const replay = await agent.post('/api/batches').set('Idempotency-Key', 'spaced-1').send(body).expect(200);
+    assert.equal(replay.body.batch.id, first.body.batch.id);
+    for (const changed of [{ delayBetweenMs: 4000 }, { hourlyLimit: 41 }]) {
+      const res = await agent.post('/api/batches').set('Idempotency-Key', 'spaced-1').send({ ...body, ...changed }).expect(409);
+      assert.equal(res.body.error.code, 'IDEMPOTENCY_KEY_REUSED');
+    }
+    // Omitting the fields on a replay of a request that used the defaults still matches.
+    const plain = validBody();
+    const a = await agent.post('/api/batches').set('Idempotency-Key', 'plain-1').send(plain).expect(201);
+    const b = await agent.post('/api/batches').set('Idempotency-Key', 'plain-1').send(plain).expect(200);
+    assert.equal(a.body.batch.id, b.body.batch.id);
+    assert.equal(await prisma.emailBatch.count(), 2);
   });
 });

@@ -28,6 +28,15 @@ enum OutboxKind {
   INDEX_EMAIL
 }
 
+/// State of the Slack notification for a rate-limit event. SENT only after a message was actually delivered.
+enum NotificationStatus {
+  PENDING
+  /// No Slack connection for the sender's user: nothing to send.
+  SKIPPED
+  SENT
+  FAILED
+}
+
 model User {
   id        String   @id @default(uuid(7)) @db.Uuid
   /// Google account subject id. Null only for the seeded development user.
@@ -190,10 +199,13 @@ model RateLimitEvent {
   limitValue  Int       @map("limit_value")
   notifiedAt  DateTime? @map("notified_at") @db.Timestamptz(3)
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  notificationStatus NotificationStatus @default(PENDING) @map("notification_status")
+  notificationError  String?            @map("notification_error")
 
   sender SenderAccount @relation(fields: [senderId], references: [id], onDelete: Cascade)
 
   @@unique([senderId, windowStart])
+  @@index([notificationStatus, createdAt])
   @@map("rate_limit_events")
 }
 

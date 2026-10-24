@@ -8,16 +8,22 @@ export const UNKNOWN_OUTCOME_REASON =
  * worker died mid-send: the message may or may not have been delivered, so it is never resent
  * automatically (a user can retry it explicitly). Returns the ids that were marked.
  */
-export async function expireStaleClaims(prisma: PrismaClient, nowMs: number, emailIds?: string[]): Promise<string[]> {
+export interface ExpiredClaim {
+  id: string;
+  senderId: string;
+  batchId: string;
+}
+
+export async function expireStaleClaims(prisma: PrismaClient, nowMs: number, emailIds?: string[]): Promise<ExpiredClaim[]> {
   const now = new Date(nowMs);
   const stale = await prisma.email.findMany({
     where: { status: 'PROCESSING', leaseUntil: { lt: now }, ...(emailIds ? { id: { in: emailIds } } : {}) },
-    select: { id: true, attempts: true },
+    select: { id: true, attempts: true, senderId: true, batchId: true },
     take: 500,
   });
 
-  const marked: string[] = [];
-  for (const { id, attempts } of stale) {
+  const marked: ExpiredClaim[] = [];
+  for (const { id, attempts, senderId, batchId } of stale) {
     const changed = await prisma.$transaction(async (tx) => {
       // Conditional on the same claim (attempt number) still being stale.
       const result = await tx.email.updateMany({
@@ -30,7 +36,7 @@ export async function expireStaleClaims(prisma: PrismaClient, nowMs: number, ema
       });
       return true;
     });
-    if (changed) marked.push(id);
+    if (changed) marked.push({ id, senderId, batchId });
   }
   return marked;
 }

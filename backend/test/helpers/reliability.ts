@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Redis } from 'ioredis';
 import type { EmailStatus } from '../../src/generated/prisma/client.js';
 import { createEmailQueue, createQueueEnqueuer, emailJobId, type EmailEnqueuer } from '../../src/queue/email-queue.js';
+import { DEFAULT_RATE_LIMIT_PREFIX } from '../../src/rate-limit/send-slot-limiter.js';
 import type { ManagedProcess } from './processes.js';
 import type { SmtpSink } from './smtp-sink.js';
 import { createSender, createTestApp, createTestDatabase, resetDatabase, signedInAgent, testRedisUrl, waitFor } from './integration.js';
@@ -20,6 +21,13 @@ export function createReliabilityContext() {
     async reset() {
       await resetDatabase(db);
       await queue.obliterate({ force: true });
+      // Rate-limiter state (reservations, counters) of the worker processes, on test Redis DB 15 only.
+      let cursor = '0';
+      do {
+        const [next, keys] = await producer.scan(cursor, 'MATCH', `${DEFAULT_RATE_LIMIT_PREFIX}*`, 'COUNT', 1000);
+        cursor = next;
+        if (keys.length) await producer.del(...keys);
+      } while (cursor !== '0');
     },
     async close() {
       await queue.obliterate({ force: true });

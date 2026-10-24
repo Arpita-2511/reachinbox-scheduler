@@ -62,7 +62,7 @@ export function createApp(deps: AppDependencies): Express {
   app.use(
     '/api',
     schedulingRouter(
-      createBatchService({ prisma: deps.prisma, enqueuer: deps.enqueuer, logger }),
+      createBatchService({ prisma: deps.prisma, enqueuer: deps.enqueuer, logger, rateLimits: config.rateLimits }),
       deps.prisma,
       requireAuth(deps.prisma, config),
     ),

@@ -31,7 +31,7 @@ erDiagram
 | `email_events` | Append-only history of status changes per email | indexed by (`email_id`, `created_at`) | Auditability, debugging |
 | `outbox` | Work that must reach BullMQ/Elasticsearch, written in the same transaction as the data | indexed by (`published_at`, `available_at`) | PERS-04, OBS-02 |
 | `slack_connections` | Per-user Slack OAuth result; bot token and webhook URL encrypted | `user_id` unique (one connection per user) | SLACK-02, NFR-03 |
-| `rate_limit_events` | Records that a sender hit its hourly limit in a window | unique (`sender_id`, `window_start`): at most one Slack alert per sender per window | SLACK-03 |
+| `rate_limit_events` | Records that a sender hit its limit in a rate-limit window, and the state of its notification | unique (`sender_id`, `window_start`): at most one notification per sender per window; index (`notification_status`, `created_at`) | SLACK-03, SLACK-04 |
 | `sessions` | express-session storage (connect-pg-simple column layout) | `sid` primary key, `expire` indexed for pruning | UI-02 |
 
 Conventions:
@@ -58,7 +58,18 @@ Rules enforced in code (Phases 3–5), backed by these columns:
 - **`attempts`** counts real send attempts only. Rate-limit deferrals don't increment it.
 - **Sent tab display (I-06):** `SENT` → "sent"; `FAILED`, `UNKNOWN`, `CANCELLED` → "failed", with the reason taken from `last_error`.
 
-Phase 3 note: `email_batches.delay_between_ms` and `hourly_limit` are stored as `0` ("not configured") until pacing and hourly limits are added in Phase 5.
+`email_batches.delay_between_ms` and `hourly_limit` hold the batch's **effective** values: the delay is never below `MIN_DELAY_BETWEEN_EMAILS_MS`, and the limit is never above the sender's limit. Batches created before Phase 5 store `0` for both; the worker treats `0` as "not configured" and applies the sender-wide minimum gap and the sender's limit.
+
+### Rate-limit notification state
+
+Added by migration `20261024124500_rate_limit_notification_status` (additive; existing rows default to `PENDING`).
+
+| Column | Type | Default | Meaning |
+|---|---|---|---|
+| `notification_status` | enum `NotificationStatus`, not null | `PENDING` | `PENDING`: recorded, not handled yet. `SKIPPED`: the sender's user has no Slack connection. `SENT`: a Slack message was delivered (set only once delivery exists, Phase 6). `FAILED`: delivery failed (Phase 6) |
+| `notification_error` | text, nullable | none | Why the notification was not sent, e.g. "Slack not connected" |
+
+Index `rate_limit_events_notification_status_created_at_idx` on (`notification_status`, `created_at`) supports the reconciler's search for recent `PENDING` events. The older `notified_at` column is unchanged and is not set before Phase 6. See [delivery-guarantees.md](delivery-guarantees.md) for how events are recorded and notified.
 
 ## Keeping the database and the queue consistent
 

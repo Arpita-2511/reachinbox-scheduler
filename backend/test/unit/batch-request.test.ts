@@ -77,6 +77,21 @@ describe('createBatchRequestSchema', () => {
     assert.deepEqual(issuePaths({ ...valid, scheduledAt: '2027-10-25T10:00:00Z' }), ['scheduledAt']);
   });
 
+  it('accepts optional delayBetweenMs and hourlyLimit, and leaves them undefined when omitted', () => {
+    const parsed = schema.parse({ ...valid, delayBetweenMs: 2500, hourlyLimit: 30 });
+    assert.equal(parsed.delayBetweenMs, 2500);
+    assert.equal(parsed.hourlyLimit, 30);
+    const omitted = schema.parse(valid);
+    assert.equal(omitted.delayBetweenMs, undefined);
+    assert.equal(omitted.hourlyLimit, undefined);
+    assert.equal(schema.parse({ ...valid, delayBetweenMs: 0 }).delayBetweenMs, 0);
+  });
+
+  it('rejects invalid delayBetweenMs and hourlyLimit values', () => {
+    for (const delayBetweenMs of [-1, 1.5, '100', 3_600_001]) assert.deepEqual(issuePaths({ ...valid, delayBetweenMs }), ['delayBetweenMs']);
+    for (const hourlyLimit of [0, -1, 2.5, '10', 100_001]) assert.deepEqual(issuePaths({ ...valid, hourlyLimit }), ['hourlyLimit']);
+  });
+
   it('rejects a malformed senderId', () => {
     assert.deepEqual(issuePaths({ ...valid, senderId: 'sender-1' }), ['senderId']);
   });

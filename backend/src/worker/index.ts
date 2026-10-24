@@ -1,6 +1,6 @@
 // Worker process: sends due emails, publishes outbox rows and reconciles Redis with PostgreSQL.
 // Runs separately from the API.  Usage (from backend/):  npm run dev:worker
-import { Worker } from 'bullmq';
+import { UnrecoverableError, Worker } from 'bullmq';
 import { loadConfigOrExit } from '../config/env.js';
 import { createSecretBox } from '../lib/crypto.js';
 import { createDatabase } from '../lib/database.js';
@@ -10,13 +10,15 @@ import { handleShutdown } from '../lib/shutdown.js';
 import { createNodemailerMailer } from '../mail/mailer.js';
 import { createEmailQueue, createQueueEnqueuer, EMAIL_SEND_QUEUE, type EmailJobData } from '../queue/email-queue.js';
 import { createOutboxRelay } from '../queue/outbox-relay.js';
+import { createSendSlotLimiter } from '../rate-limit/send-slot-limiter.js';
 import { createReconciler } from '../queue/reconciler.js';
+import { createNotificationEnqueuer, createNotificationQueue, NOTIFICATIONS_QUEUE, notificationJobDataSchema, type NotificationJobData } from '../queue/notification-queue.js';
+import { createSenderLimitRecorder } from '../domain/rate-limit-events.js';
+import { createNotificationProcessor } from './notification-processor.js';
 import { createEmailJobHandler } from './email-job-handler.js';
 import { createEmailSendProcessor } from './email-send-processor.js';
 
 const SHUTDOWN_TIMEOUT_MS = 60_000;
-// Configurable concurrency arrives with rate limiting in Phase 5.
-const CONCURRENCY = 1;
 
 const config = loadConfigOrExit();
 const logger = createLogger(config, 'worker');
@@ -27,6 +29,15 @@ const emailQueue = createEmailQueue(producerConnection);
 emailQueue.on('error', (err) => logger.warn({ err }, 'Email queue error'));
 const enqueuer = createQueueEnqueuer(emailQueue);
 const mailer = createNodemailerMailer();
+const notificationConnection = createRedisConnection(config.redisUrl, 'worker', logger);
+const notificationQueue = createNotificationQueue(producerConnection);
+notificationQueue.on('error', (err) => logger.warn({ err }, 'Notification queue error'));
+const notificationEnqueuer = createNotificationEnqueuer(notificationQueue);
+// Fail-fast connection: if Redis is unreachable the limiter errors and nothing is sent unreserved.
+const limiter = createSendSlotLimiter(producerConnection, {
+  windowMs: config.rateLimits.windowMs,
+  maxGlobalPerWindow: config.rateLimits.maxGlobalPerWindow,
+});
 
 const processEmail = createEmailSendProcessor({
   prisma: db.prisma,
@@ -35,21 +46,40 @@ const processEmail = createEmailSendProcessor({
   logger,
   processingLeaseMs: config.processingLeaseMs,
   retry: { maxAttempts: config.sendMaxAttempts, baseDelayMs: config.sendBackoffMs },
+  limiter,
+  rateLimits: config.rateLimits,
+  onSenderLimitReached: createSenderLimitRecorder(db.prisma, notificationEnqueuer, logger),
 });
 
 const worker = new Worker<EmailJobData>(EMAIL_SEND_QUEUE, createEmailJobHandler(processEmail), {
   connection: workerConnection,
-  concurrency: CONCURRENCY,
+  concurrency: config.workerConcurrency,
   // A job whose worker died is handed to another worker once; the processor then sees the expired
   // claim and marks the email UNKNOWN instead of sending it again.
   maxStalledCount: 1,
 });
 worker.on('failed', (job, err) => logger.warn({ jobId: job?.id, reason: err.message }, 'Email job failed'));
 worker.on('error', (err) => logger.error({ err }, 'Worker error'));
-worker.on('ready', () => logger.info({ queue: EMAIL_SEND_QUEUE, concurrency: CONCURRENCY }, 'Worker ready'));
+worker.on('ready', () => logger.info({ queue: EMAIL_SEND_QUEUE, concurrency: config.workerConcurrency }, 'Worker ready'));
+
+const processNotification = createNotificationProcessor({ prisma: db.prisma, logger });
+const notificationWorker = new Worker<NotificationJobData>(
+  NOTIFICATIONS_QUEUE,
+  async (job) => {
+    const data = notificationJobDataSchema.safeParse(job.data);
+    if (!data.success) throw new UnrecoverableError('Invalid notification payload');
+    return processNotification(BigInt(data.data.eventId));
+  },
+  { connection: notificationConnection, concurrency: 1 },
+);
+notificationWorker.on('failed', (job, err) => logger.warn({ jobId: job?.id, reason: err.message }, 'Notification job failed'));
+notificationWorker.on('error', (err) => logger.error({ err }, 'Notification worker error'));
 
 const relay = createOutboxRelay({ prisma: db.prisma, enqueuer, logger });
-const reconciler = createReconciler({ prisma: db.prisma, queue: emailQueue, enqueuer, logger });
+const reconciler = createReconciler({
+  prisma: db.prisma, queue: emailQueue, enqueuer, logger, limiter,
+  notifications: { queue: notificationQueue, enqueuer: notificationEnqueuer },
+});
 relay.start(config.outboxPollMs);
 reconciler.start(config.reconcileIntervalMs); // first run immediately: repairs state left by a crash
 
@@ -58,10 +88,11 @@ handleShutdown(
   async () => {
     await Promise.all([relay.stop(), reconciler.stop()]);
     logger.info('Waiting for active jobs to finish');
-    await worker.close(); // lets the job in progress finish; new jobs are not picked up
-    await emailQueue.close();
+    // Both let the job in progress finish; new jobs are not picked up.
+    await Promise.all([worker.close(), notificationWorker.close()]);
+    await Promise.all([emailQueue.close(), notificationQueue.close()]);
     mailer.close();
-    await Promise.allSettled([workerConnection.quit(), producerConnection.quit()]);
+    await Promise.allSettled([workerConnection.quit(), notificationConnection.quit(), producerConnection.quit()]);
     await db.close();
   },
   SHUTDOWN_TIMEOUT_MS,

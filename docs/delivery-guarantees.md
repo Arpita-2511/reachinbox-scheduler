@@ -8,7 +8,8 @@ Requirements: PERS-01 to PERS-04 in [assignment/requirements.md](assignment/requ
 | Promise | How it is achieved |
 |---|---|
 | A scheduled email is never lost: not on API crashes, worker crashes, restarts, or Redis data loss | PostgreSQL is the source of truth. A transactional outbox and a reconciler re-create any missing BullMQ job from it |
-| An email is never sent before its scheduled time | Each email is a BullMQ delayed job, and the worker's claim also checks `scheduled_at` / `next_attempt_at` |
+| An email is never sent before its scheduled time, or before its reserved send slot | Each email is a BullMQ delayed job; the worker checks `scheduled_at` / `next_attempt_at`, then sends only at the slot the rate limiter reserved for it |
+| Rate limits and pacing hold across any number of workers; emails over a limit are deferred, never dropped | One atomic Redis script reserves every send slot (see "Rate limits and pacing") |
 | After a restart, future emails still go out at their original time | Delayed jobs live in Redis with AOF persistence. If Redis lost them, the reconciler re-creates them with the remaining delay |
 | An email is **never sent twice automatically** | Atomic claim, at-most-once handling of uncertain outcomes, and stable job ids (details below) |
 | Temporary SMTP problems are retried; permanent ones are not | Failures are classified per attempt, with exponential backoff |
@@ -18,7 +19,8 @@ Requirements: PERS-01 to PERS-04 in [assignment/requirements.md](assignment/requ
 ## Email lifecycle
 
 ```
-SCHEDULED ──claim──► PROCESSING ──250 OK──► SENT
+SCHEDULED ──slot reserved for later──► DEFERRED (next_attempt_at = slot; same job re-delayed; no attempt counted)
+SCHEDULED / DEFERRED ──slot now, claim──► PROCESSING ──250 OK──► SENT
     ▲                    │
     │                    ├── 4xx reply, or connection failed before the body was sent
     └── retry_scheduled ─┤      (attempts left: back to SCHEDULED with next_attempt_at)
@@ -26,7 +28,7 @@ SCHEDULED ──claim──► PROCESSING ──250 OK──► SENT
                          ├── 5xx reply / bad credentials / bad address ► FAILED
                          ├── body sent, no reply (timeout, dropped) ──► UNKNOWN
                          └── worker died (claim expired) ────────────► UNKNOWN
-SCHEDULED ──user cancel──► CANCELLED
+SCHEDULED / DEFERRED ──user cancel──► CANCELLED
 FAILED / UNKNOWN ──user retry──► SCHEDULED (fresh attempt budget)
 UNKNOWN ──late 250 OK from the original attempt──► SENT ("sent_late" event)
 ```
@@ -36,7 +38,7 @@ Every transition is a conditional update on the expected current status and atte
 ## Why no email is sent twice
 
 1. **One job per email.** The job id is `email-<emailId>`. The API, the outbox relay and the reconciler can all publish the same email; BullMQ keeps one job.
-2. **Atomic claim.** Before sending, the worker runs `UPDATE … SET status = 'PROCESSING' WHERE status = 'SCHEDULED' AND <due>`. Only one run can win. Any other run of the same email (duplicate job, stalled-job redelivery, second worker) does not send:
+2. **Atomic claim.** Before sending, the worker runs `UPDATE … SET status = 'PROCESSING' WHERE status = <status it read> AND attempts = <attempts it read>`, after checking that the email is due and holds a send slot for now. Only one run can win. Any other run of the same email (duplicate job, stalled-job redelivery, second worker) does not send:
    - already `SENT`, `FAILED`, `UNKNOWN` or `CANCELLED`: skipped;
    - `PROCESSING` with a valid claim: the job waits until the claim expires and looks again;
    - `PROCESSING` with an expired claim: marked `UNKNOWN`, not sent.
@@ -69,10 +71,53 @@ Every transition is a conditional update on the expected current status and atte
 
 Backoff: `SEND_BACKOFF_MS × 2^(attempt − 1)`, ±20 % jitter, capped at 15 minutes (default 5 s, 10 s, 20 s, 40 s).
 
+## Rate limits and pacing
+
+Every send needs a **reserved slot**. One Redis Lua script finds and reserves it atomically, so all workers share the same limits; no counter lives in a worker's memory. The script uses Redis server time.
+
+| Rule | Scope |
+|---|---|
+| `MIN_DELAY_BETWEEN_EMAILS_MS` between any two sends | Per sender, across all its batches (decision D3) |
+| The batch's delay between its emails, which also keep their recipient order | Per batch; the effective gap is `max(MIN_DELAY_BETWEEN_EMAILS_MS, batch delay)` |
+| `MAX_EMAILS_PER_HOUR_PER_SENDER` per window, lowered by the sender's own `hourly_limit` | Per sender |
+| The batch's `hourlyLimit` per window (at most the sender's limit) | Per batch |
+| `MAX_EMAILS_PER_HOUR` per window (0 = off) | All senders |
+
+Windows are `RATE_LIMIT_WINDOW_MS` long (one hour by default) and start at multiples of that length since the Unix epoch, so the default gives UTC clock hours.
+
+**How a send goes:**
+1. When its job fires and the email is due, the worker asks for a slot. The script returns the earliest time that satisfies every rule above, skipping windows that are full, and reserves it. Asking again for the same email returns the same slot, so duplicates and repeated jobs never count twice.
+2. **Slot later than now:** the email becomes `DEFERRED` with `next_attempt_at` = the slot, and the same BullMQ job is re-delayed to that time. A deferral is not a send attempt (`attempts` is unchanged) and does not use another place in a window. When the job fires again, the email gets its reserved slot back.
+3. **Slot now:** the atomic claim and the send follow, as described above.
+
+**Counting (D4).** An attempt counts towards a window when its slot is reserved, even if SMTP then fails. After a **temporary** failure, the email's reservation and its spacing entry are released (D2), and the retry must reserve a new slot, which counts again. Window counters are never decremented, so concurrent retries cannot overbook a window. After any other outcome (sent, failed, `UNKNOWN`) the reservation is used up.
+
+**If Redis cannot be reached,** no slot is granted and nothing is sent. The email stays in PostgreSQL and its job tries again a few seconds later (or is re-created by the reconciler).
+
+**Order within a batch** follows the recipient order. With several jobs running at once, emails released at the same moment can swap places, by at most the number of jobs that run in parallel (RATE-07, I-05). The gaps are never shortened.
+
+**Sender limit reached (SLACK-03 trigger).** When a reservation fills a sender's limit for a window, a `rate_limit_events` row is inserted with `ON CONFLICT DO NOTHING`. Only the worker whose insert succeeds queues a notification job, with the id `ratelimit-<senderId>-<windowStart>`, so there is one notification per sender per window. Batch and global limits defer emails without this notification. A deferred email that fills a later window triggers that window's event when its slot is reserved.
+
+| `notification_status` | Meaning |
+|---|---|
+| `PENDING` | Recorded; not handled yet |
+| `SKIPPED` | The sender's user has no Slack connection (`notification_error` = "Slack not connected"); no error, no retry |
+| `SENT` | A Slack message was delivered. Only set once delivery exists (Phase 6) |
+| `FAILED` | Delivery failed (Phase 6) |
+
+If queueing the notification fails, the event stays `PENDING` and the reconciler queues it, but only when its job is missing, and only for events from the last 24 hours.
+
+**Recovery.** Deferred emails live in PostgreSQL (`DEFERRED`, `next_attempt_at`). After a worker crash or the loss of Redis jobs, the reconciler re-creates their jobs for their reserved times.
+
 ## Configuration
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `WORKER_CONCURRENCY` | 5 | Jobs each worker process runs in parallel (1–50) |
+| `MIN_DELAY_BETWEEN_EMAILS_MS` | 2000 | Minimum gap between any two sends of a sender (0–3,600,000) |
+| `MAX_EMAILS_PER_HOUR_PER_SENDER` | 50 | Sends per sender per window (1–100,000) |
+| `MAX_EMAILS_PER_HOUR` | 0 | Sends per window across all senders; 0 disables it (0–1,000,000) |
+| `RATE_LIMIT_WINDOW_MS` | 3600000 | Window length (1,000–86,400,000); shorter values only for tests and demos |
 | `SEND_MAX_ATTEMPTS` | 5 | Total attempts for temporary failures |
 | `SEND_BACKOFF_MS` | 5000 | Base retry delay (minimum 500) |
 | `PROCESSING_LEASE_MS` | 120000 | How long a worker's claim is valid |
@@ -86,6 +131,8 @@ The outbox relay and the reconciler are recovery loops, not schedulers. Send tim
 - **Ambiguous outcomes need a human decision.** `UNKNOWN` is shown as "failed" in the Sent tab, with the reason. Retrying it may duplicate the email.
 - **A worker that is hung (not dead) beyond the lease** may see its email marked `UNKNOWN` while its SMTP call is still running. If that call later succeeds, the email is corrected to `SENT` (`sent_late` event), so the record ends up accurate.
 - **Recovery timing.** After a worker crash mid-send, the email becomes `UNKNOWN` once its claim expires (up to `PROCESSING_LEASE_MS` plus one reconciler interval). BullMQ hands the crashed job to another worker after its lock expires (about 30 s); that run skips the email.
+- **A failed reservation release can let one send go uncounted.** After every attempt the worker releases the email's reservation binding in Redis (the reconciler does the same for emails whose worker died). If Redis is unavailable at exactly that moment, the release fails and the binding stays until it expires, 5 minutes after its slot. If a user manually retries that email within those 5 minutes, the retry can reuse the old, already-counted slot instead of reserving a new one, so that one send is not counted against the window. This needs both a Redis failure during the release and a manual retry within the grace period; it affects at most one send per occurrence, and normal operation is not affected.
+- **An identical replay with an explicit delay below the minimum can be rejected.** A batch stores only its effective delay, `max(MIN_DELAY_BETWEEN_EMAILS_MS, requested delay)`; neither the requested delay nor the minimum in effect at creation is persisted. If a request set `delayBetweenMs` below the server minimum and `MIN_DELAY_BETWEEN_EMAILS_MS` changes before the same request is replayed with the same `Idempotency-Key`, the replay may get `409 IDEMPOTENCY_KEY_REUSED` instead of the original batch: without a schema change the system cannot always tell an identical request from a changed one. No duplicate batch is created. Replays that omit the delay, or that send a delay at or above the minimum, are not affected.
 - **Graceful shutdown on Windows needs a real Ctrl+C.** When the process runs under `tsx watch` (`npm run dev:*`), Ctrl+C is relayed to the child with `child.kill()`, which on Windows terminates it without running the shutdown handler. Use the compiled build (`npm run build`, then `node dist/worker/index.js`) to observe a clean shutdown. A parent process can also request shutdown with the IPC message `{ "type": "shutdown" }`, which the automated tests use.
 
 ## Evidence
@@ -105,6 +152,11 @@ The outbox relay and the reconciler are recovery loops, not schedulers. Send tim
 | 9 | Cancelled email → never sent | `duplicates` |
 | A | Redis outage while the worker keeps running → recovers without a restart | `restart-recovery` |
 | B | Graceful shutdown of worker (with an active job) and API → `Shutdown complete`, exit 0 | `shutdown` |
+| R1 | Two workers × concurrency 5, 50 emails in two batches: no window over the limit, both gaps kept, deferred jobs queued, each sent once at its slot, one notification event per filled window | `rate-limits` |
+| R2 | Retries after temporary failures: every attempt is a reservation and no window is overbooked | `rate-limits` |
+| R3 | Deferred emails survive a worker crash and the loss of their Redis jobs, and send once at their slots | `rate-limits` |
+
+The limiter itself is tested against Redis with a fixed clock (`test/integration/send-slot-limiter.test.ts`): window boundaries, both gaps, idempotency, each cap, ordering, no blocking between batches, 1000 emails over five windows of 200, concurrent callers on separate connections, and release semantics. Notification triggers are tested in `test/integration/rate-limit-notifications.test.ts`.
 
 ### Open issue: intermittent reliability-test failure (unresolved)
 
