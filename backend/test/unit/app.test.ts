@@ -7,6 +7,7 @@ import { createApp, type AppDependencies } from '../../src/api/app.js';
 import type { PrismaClient } from '../../src/lib/database.js';
 import { createLogger } from '../../src/lib/logger.js';
 import type { HealthDependencies } from '../../src/api/routes/health.js';
+import { FakeEnqueuer } from '../helpers/fakes.js';
 import { testConfig } from '../helpers/test-env.js';
 
 const up = async () => 'ok';
@@ -28,6 +29,7 @@ function buildApp(
     prisma: (options.prisma ?? {}) as PrismaClient,
     sessionStore: new session.MemoryStore(),
     health: { postgres: up, redis: up, elasticsearch: up, ...options.health },
+    enqueuer: new FakeEnqueuer(),
   };
   return createApp(deps);
 }

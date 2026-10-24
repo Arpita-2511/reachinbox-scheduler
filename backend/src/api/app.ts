@@ -5,11 +5,15 @@ import type { Store } from 'express-session';
 import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
 import type { AppConfig } from '../config/env.js';
+import { createBatchService } from '../domain/batch-service.js';
 import type { PrismaClient } from '../lib/database.js';
 import type { Logger } from '../lib/logger.js';
+import type { EmailEnqueuer } from '../queue/email-queue.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import { originCheck } from './middleware/origin-check.js';
+import { requireAuth } from './middleware/require-auth.js';
 import { authRouter } from './routes/auth.js';
+import { schedulingRouter } from './routes/batches.js';
 import { healthRouter, type HealthDependencies } from './routes/health.js';
 import { createSessionMiddleware } from './session.js';
 
@@ -19,6 +23,8 @@ export interface AppDependencies {
   prisma: PrismaClient;
   sessionStore: Store;
   health: HealthDependencies;
+  /** Publishes BullMQ jobs for newly scheduled emails. */
+  enqueuer: EmailEnqueuer;
 }
 
 const REQUEST_ID_PATTERN = /^[\w-]{1,64}$/;
@@ -53,6 +59,14 @@ export function createApp(deps: AppDependencies): Express {
   app.use('/api', healthRouter(deps.health, logger));
   app.use('/api', createSessionMiddleware(config, deps.sessionStore));
   app.use('/api', authRouter(deps.prisma, config));
+  app.use(
+    '/api',
+    schedulingRouter(
+      createBatchService({ prisma: deps.prisma, enqueuer: deps.enqueuer, logger }),
+      deps.prisma,
+      requireAuth(deps.prisma, config),
+    ),
+  );
 
   app.use(notFoundHandler);
   app.use(errorHandler(logger));

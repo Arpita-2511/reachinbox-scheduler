@@ -6,6 +6,7 @@ import { createApp } from '../../src/api/app.js';
 import { createSessionStore } from '../../src/api/session.js';
 import { DEV_USER, SESSION_COOKIE_NAME } from '../../src/config/constants.js';
 import { createLogger } from '../../src/lib/logger.js';
+import { FakeEnqueuer } from '../helpers/fakes.js';
 import { createTestDatabase, integrationConfig, resetDatabase, TEST_ADMIN_EMAIL } from '../helpers/integration.js';
 
 const db = createTestDatabase();
@@ -18,6 +19,7 @@ const app = createApp({
   prisma: db.prisma,
   sessionStore,
   health: { postgres: ok, redis: ok, elasticsearch: ok },
+  enqueuer: new FakeEnqueuer(),
 });
 
 function sessionCookie(res: request.Response): string | undefined {

@@ -1,7 +1,15 @@
+import session from 'express-session';
+import request from 'supertest';
+import { createApp } from '../../src/api/app.js';
 import type { AppConfig } from '../../src/config/env.js';
 import { loadDotenvFile, parseEnv } from '../../src/config/env.js';
+import { createSecretBox } from '../../src/lib/crypto.js';
 import { createDatabase, type Database } from '../../src/lib/database.js';
+import { createLogger } from '../../src/lib/logger.js';
+import type { EmailEnqueuer } from '../../src/queue/email-queue.js';
 import { TEST_ENCRYPTION_KEY, TEST_SESSION_SECRET } from './test-env.js';
+
+export const testSecretBox = createSecretBox(Buffer.from(TEST_ENCRYPTION_KEY, 'base64'));
 
 loadDotenvFile();
 
@@ -60,4 +68,63 @@ export async function resetDatabase(db: Database): Promise<void> {
   const [row] = await db.prisma.$queryRaw<{ name: string }[]>`SELECT current_database() AS name`;
   if (!row?.name.endsWith('_test')) throw new Error(`Refusing to truncate non-test database "${row?.name}"`);
   await db.prisma.$executeRawUnsafe(`TRUNCATE TABLE ${TABLES.map((t) => `"${t}"`).join(', ')} RESTART IDENTITY CASCADE`);
+}
+
+/** Creates a user with one active Ethereal-style sender (password encrypted with the test key). */
+export async function createUserWithSender(db: Database, label: string) {
+  const user = await db.prisma.user.create({ data: { email: `${label}@test.local`, name: label } });
+  const sender = await createSender(db, user.id, label);
+  return { user, sender };
+}
+
+export function createSender(
+  db: Database,
+  userId: string,
+  label: string,
+  overrides: { active?: boolean; smtpHost?: string; smtpPort?: number } = {},
+) {
+  return db.prisma.senderAccount.create({
+    data: {
+      userId,
+      displayName: `${label} sender`,
+      fromEmail: `${label}.sender@ethereal.email`,
+      smtpHost: overrides.smtpHost ?? 'smtp.ethereal.email',
+      smtpPort: overrides.smtpPort ?? 587,
+      smtpUser: `${label}.sender@ethereal.email`,
+      smtpPassEnc: testSecretBox.encrypt(`${label}-smtp-password`),
+      active: overrides.active ?? true,
+    },
+  });
+}
+
+/** API app wired to the test database with an in-memory session store. */
+export function createTestApp(db: Database, enqueuer: EmailEnqueuer) {
+  const config = integrationConfig();
+  const ok = async () => 'ok';
+  return createApp({
+    config,
+    logger: createLogger(config),
+    prisma: db.prisma,
+    sessionStore: new session.MemoryStore(),
+    health: { postgres: ok, redis: ok, elasticsearch: ok },
+    enqueuer,
+  });
+}
+
+/** Returns a supertest agent signed in (via the dev login) as the user with this email. */
+export async function signedInAgent(app: Parameters<typeof request.agent>[0], email: string) {
+  const agent = request.agent(app);
+  await agent.post('/api/auth/dev-login').send({ email }).expect(200);
+  return agent;
+}
+
+/** Polls until `check` returns a truthy value or the timeout passes. */
+export async function waitFor<T>(check: () => Promise<T | null | undefined | false>, timeoutMs = 10_000, intervalMs = 100): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`Condition not met within ${timeoutMs} ms`);
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
 }

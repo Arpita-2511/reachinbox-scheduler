@@ -58,9 +58,11 @@ Rules enforced in code (Phases 3–5), backed by these columns:
 - **`attempts`** counts real send attempts only. Rate-limit deferrals don't increment it.
 - **Sent tab display (I-06):** `SENT` → "sent"; `FAILED`, `UNKNOWN`, `CANCELLED` → "failed", with the reason taken from `last_error`.
 
+Phase 3 note: `email_batches.delay_between_ms` and `hourly_limit` are stored as `0` ("not configured") until pacing and hourly limits are added in Phase 5.
+
 ## Keeping the database and the queue consistent
 
-A batch is saved and its jobs are published in two systems (PostgreSQL and Redis), which can't share one transaction. Approach (implemented in Phases 3–4):
+A batch is saved and its jobs are published in two systems (PostgreSQL and Redis), which can't share one transaction. All five steps are implemented; see [delivery-guarantees.md](delivery-guarantees.md) for the full failure analysis:
 
 1. **One database transaction** inserts the batch, its emails and one `outbox` row (`ENQUEUE_EMAIL`) per email.
 2. After commit, the API tries to add the BullMQ delayed jobs right away and marks those outbox rows `published_at`.

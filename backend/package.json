@@ -11,6 +11,9 @@
     "postinstall": "prisma generate",
     "dev:api": "tsx watch src/api/server.ts",
     "start:api": "node dist/api/server.js",
+    "dev:worker": "tsx watch src/worker/index.ts",
+    "start:worker": "node dist/worker/index.js",
+    "sender:ethereal": "tsx src/scripts/create-ethereal-sender.ts",
     "typecheck": "prisma generate && tsc --noEmit",
     "build": "prisma generate && tsc -p tsconfig.build.json",
     "check:infra": "tsx src/scripts/check-infra.ts",
@@ -19,9 +22,10 @@
     "db:migrate:dev": "prisma migrate dev",
     "db:status": "prisma migrate status",
     "db:seed": "prisma db seed",
-    "test": "npm run test:unit && npm run test:integration",
+    "test": "npm run test:unit && npm run test:integration && npm run test:reliability",
     "test:unit": "node --import tsx --test --test-reporter=spec --test-concurrency=1 \"test/unit/**/*.test.ts\"",
-    "test:integration": "tsx test/setup-test-database.ts && node --import tsx --test --test-reporter=spec --test-concurrency=1 \"test/integration/**/*.test.ts\""
+    "test:integration": "tsx test/setup-test-database.ts && node --import tsx --test --test-reporter=spec --test-concurrency=1 \"test/integration/**/*.test.ts\"",
+    "test:reliability": "tsx test/setup-test-database.ts && node --import tsx --test --test-reporter=spec --test-concurrency=1 --test-timeout=180000 \"test/reliability/**/*.test.ts\""
   },
   "keywords": [],
   "author": "",
@@ -57,10 +61,17 @@
     "@types/passport": "^1.0.17",
     "@types/passport-google-oauth20": "^2.0.17",
     "@types/pg": "^8.23.1",
+    "@types/smtp-server": "3.5.13",
     "@types/supertest": "7.2.1",
     "prisma": "7.10.1",
+    "smtp-server": "3.19.18",
     "supertest": "7.3.1",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "smtp-server": {
+      "nodemailer": "$nodemailer"
+    }
   }
 }

@@ -40,6 +40,12 @@ const envSchema = z.object({
   ENCRYPTION_KEY: z.preprocess(emptyToUndefined, encryptionKey),
   ADMIN_EMAILS: z.string().default(''),
   DEV_LOGIN_ENABLED: z.preprocess(emptyToUndefined, z.stringbool().default(false)),
+  OUTBOX_POLL_MS: z.coerce.number().int().min(100).max(60_000).default(2000),
+  PROCESSING_LEASE_MS: z.coerce.number().int().min(10_000).max(3_600_000).default(120_000),
+  SEND_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
+  // At least 500 ms so jittered retries stay above the worker's 250 ms early-claim tolerance.
+  SEND_BACKOFF_MS: z.coerce.number().int().min(500).max(3_600_000).default(5000),
+  RECONCILE_INTERVAL_MS: z.coerce.number().int().min(1000).max(86_400_000).default(300_000),
 });
 
 export interface AppConfig {
@@ -59,12 +65,36 @@ export interface AppConfig {
   adminEmails: ReadonlySet<string>;
   /** Development-only seeded-user login. Always false in production. */
   devLoginEnabled: boolean;
+  /** How often the worker's outbox relay looks for jobs that were saved but not yet queued. */
+  outboxPollMs: number;
+  /** How long a worker's claim on an email (status PROCESSING) is valid. */
+  processingLeaseMs: number;
+  /** Total SMTP attempts per email for temporary failures (4xx, connection errors). */
+  sendMaxAttempts: number;
+  /** Base delay for exponential retry backoff. */
+  sendBackoffMs: number;
+  /** How often the worker re-checks PostgreSQL against Redis (missing jobs, expired claims). */
+  reconcileIntervalMs: number;
 }
 
 export class ConfigError extends Error {
   constructor(public readonly problems: string[]) {
     super(`Invalid environment configuration:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
     this.name = 'ConfigError';
+  }
+}
+
+/** Loads the root .env and validates it; on invalid configuration prints the problems and exits. */
+export function loadConfigOrExit(): AppConfig {
+  loadDotenvFile();
+  try {
+    return parseEnv(process.env);
+  } catch (err) {
+    if (err instanceof ConfigError) {
+      console.error(err.message);
+      process.exit(1);
+    }
+    throw err;
   }
 }
 
@@ -99,5 +129,10 @@ export function parseEnv(raw: NodeJS.ProcessEnv): AppConfig {
         .filter(Boolean),
     ),
     devLoginEnabled: env.DEV_LOGIN_ENABLED && !isProduction,
+    outboxPollMs: env.OUTBOX_POLL_MS,
+    processingLeaseMs: env.PROCESSING_LEASE_MS,
+    sendMaxAttempts: env.SEND_MAX_ATTEMPTS,
+    sendBackoffMs: env.SEND_BACKOFF_MS,
+    reconcileIntervalMs: env.RECONCILE_INTERVAL_MS,
   };
 }

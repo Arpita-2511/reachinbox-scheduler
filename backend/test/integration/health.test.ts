@@ -7,6 +7,7 @@ import session from 'express-session';
 import request from 'supertest';
 import { createApp } from '../../src/api/app.js';
 import { createLogger } from '../../src/lib/logger.js';
+import { FakeEnqueuer } from '../helpers/fakes.js';
 import { createTestDatabase, integrationConfig } from '../helpers/integration.js';
 
 const db = createTestDatabase();
@@ -32,6 +33,7 @@ describe('GET /api/health (real services)', () => {
         redis: () => redis.ping(),
         elasticsearch: () => elastic.ping(),
       },
+      enqueuer: new FakeEnqueuer(),
     });
     const res = await request(app).get('/api/health').expect(200);
     assert.deepEqual(
