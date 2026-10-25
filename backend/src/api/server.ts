@@ -5,6 +5,10 @@ import { createLogger } from '../lib/logger.js';
 import { createRedisConnection } from '../lib/redis.js';
 import { handleShutdown } from '../lib/shutdown.js';
 import { createEmailQueue, createQueueEnqueuer } from '../queue/email-queue.js';
+import { createNotificationQueue } from '../queue/notification-queue.js';
+import { createSlackMessenger } from '../integrations/slack.js';
+import { createRedisSlackStateStore } from '../integrations/slack-oauth-state.js';
+import { createEmailSearch } from '../search/email-search.js';
 import { createApp } from './app.js';
 import { createSessionStore } from './session.js';
 
@@ -16,6 +20,9 @@ const db = createDatabase(config.databaseUrl);
 const redis = createRedisConnection(config.redisUrl, 'producer', logger);
 const emailQueue = createEmailQueue(redis);
 emailQueue.on('error', (err) => logger.warn({ err }, 'Email queue error'));
+// A handle on the worker's existing notifications queue (same name and Redis), for the dashboard only.
+const notificationQueue = createNotificationQueue(redis);
+notificationQueue.on('error', (err) => logger.warn({ err }, 'Notification queue error'));
 const elastic = new ElasticClient({ node: config.elasticsearchUrl, requestTimeout: 2000, maxRetries: 0 });
 const sessionStore = createSessionStore(db.pool, { pruneIntervalSeconds: 15 * 60 });
 
@@ -25,6 +32,9 @@ const app = createApp({
   prisma: db.prisma,
   sessionStore,
   enqueuer: createQueueEnqueuer(emailQueue),
+  slack: { states: createRedisSlackStateStore(redis), messenger: createSlackMessenger() },
+  search: createEmailSearch({ es: elastic, alias: config.elasticsearchIndex, prisma: db.prisma }),
+  dashboardQueues: [emailQueue, notificationQueue],
   health: {
     postgres: () => db.prisma.$queryRaw`SELECT 1`,
     redis: () => redis.ping(),
@@ -43,7 +53,7 @@ handleShutdown(
     const closed = new Promise<void>((resolve) => server.close(() => resolve()));
     server.closeIdleConnections();
     await closed;
-    await Promise.allSettled([sessionStore.close?.(), emailQueue.close(), elastic.close()]);
+    await Promise.allSettled([sessionStore.close?.(), emailQueue.close(), notificationQueue.close(), elastic.close()]);
     await Promise.allSettled([redis.quit()]);
     await db.close();
   },

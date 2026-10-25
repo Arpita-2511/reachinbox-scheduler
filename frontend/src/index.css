@@ -1,0 +1,23 @@
+@import 'tailwindcss';
+
+/* Design tokens taken from the Figma screenshots: white canvas, light-gray surfaces and dividers,
+   restrained green accents, orange for scheduled times. */
+@theme {
+  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-logo: 'Silkscreen', ui-monospace, monospace;
+  --color-brand-50: #eef8f1;
+  --color-brand-100: #d9f0e1;
+  --color-brand-200: #b5e2c4;
+  --color-brand-500: #1db954;
+  --color-brand-600: #00a63e;
+  --color-brand-700: #008a34;
+  --color-surface: #f4f5f5;
+  --color-line: #ececec;
+  --color-schedule-50: #fff3e6;
+  --color-schedule-200: #fdd9b5;
+  --color-schedule-600: #e8710a;
+}
+
+body {
+  @apply bg-white text-[#1f1f1f] antialiased;
+}

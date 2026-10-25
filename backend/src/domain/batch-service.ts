@@ -71,11 +71,11 @@ export interface Pagination {
 const ENQUEUE_TIMEOUT_MS = 5000;
 
 const senderSummary = { select: { id: true, displayName: true, fromEmail: true } } as const;
-const emailWithSubject = { batch: { select: { subject: true } } } as const;
+export const emailWithSubject = { batch: { select: { subject: true } } } as const;
 
 type EmailRow = Prisma.EmailGetPayload<{ include: typeof emailWithSubject }>;
 
-function toEmailDto(email: EmailRow): EmailDto {
+export function toEmailDto(email: EmailRow): EmailDto {
   return {
     id: email.id,
     batchId: email.batchId,

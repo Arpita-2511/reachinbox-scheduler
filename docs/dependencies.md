@@ -50,3 +50,14 @@ None of them come from runtime packages that the API or worker would load.
 ## TypeScript
 
 The project uses TypeScript 7.0.2 (the native compiler). `backend/tsconfig.json` uses `module`/`moduleResolution: nodenext` with `"type": "module"` in `package.json`, so relative imports in source files must end in `.js`. Development scripts run through `tsx`.
+
+## Queue dashboard (Phase 7)
+
+| Package | Version | Why |
+|---|---|---|
+| `@bull-board/api` | 9.10.4 (exact) | Bull Board core; its `BullMQAdapter` reads the existing BullMQ 6 queues and has a read-only mode. Its `bull` peer is optional and not installed |
+| `@bull-board/express` | 9.10.4 (exact) | Mounts the dashboard as an Express 5 router behind the API's session and admin checks. Brings `@bull-board/ui` (prebuilt UI) and `ejs` (page template) |
+
+9.10.5 was published three days before installation, so the previous release (20 days old) was pinned. `npm audit` after installing: 0 vulnerabilities. The UI page uses only external scripts plus a JSON config block, so the API's default Helmet CSP did not need to be relaxed.
+
+**Dashboard:** `/api/admin/queues` on the API (also through the frontend dev proxy: `http://localhost:5173/api/admin/queues`). Signed-in users listed in `ADMIN_EMAILS` only (others get 403; signed-out browsers are redirected to the login page), read-only: every method other than GET/HEAD is refused with 405 before Bull Board sees it, and the queues are also registered in Bull Board's own read-only mode.

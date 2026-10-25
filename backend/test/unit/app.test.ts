@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import session from 'express-session';
 import request from 'supertest';
-import { createApp, type AppDependencies } from '../../src/api/app.js';
+import { createApp, requestLogSerializers, type AppDependencies } from '../../src/api/app.js';
 import type { PrismaClient } from '../../src/lib/database.js';
 import { createLogger } from '../../src/lib/logger.js';
 import type { HealthDependencies } from '../../src/api/routes/health.js';
@@ -160,5 +160,46 @@ describe('GET /api/health', () => {
     const res = await request(buildApp({ health: { elasticsearch: hang } })).get('/api/health').expect(200);
     assert.equal(res.body.checks.elasticsearch.status, 'down');
     assert.ok(res.body.checks.elasticsearch.latencyMs >= 1900);
+  });
+});
+
+describe('Google login routes and dev login in production', () => {
+  const google = {
+    GOOGLE_CLIENT_ID: '1234-abc.apps.googleusercontent.com',
+    GOOGLE_CLIENT_SECRET: 'fake-client-secret-for-tests',
+    GOOGLE_CALLBACK_URL: 'https://demo.example.com/api/auth/google/callback',
+  };
+
+  it('does not register the Google routes when Google is not configured', async () => {
+    await request(buildApp()).get('/api/auth/google').expect(404);
+    await request(buildApp()).get('/api/auth/google/callback?code=x&state=y').expect(404);
+  });
+
+  it('in a production configuration: Google login is available, dev login is unreachable even if requested', async () => {
+    const app = buildApp({ env: { ...google, NODE_ENV: 'production', DEV_LOGIN_ENABLED: 'true' } });
+    await request(app).post('/api/auth/dev-login').send({}).expect(404);
+    // Over plain HTTP, Secure cookies are (correctly) not set at all.
+    const plain = await request(app).get('/api/auth/google').expect(302);
+    assert.equal(plain.headers['set-cookie'], undefined);
+    // Production runs behind TLS: the trusted loopback proxy reports https.
+    const start = await request(app).get('/api/auth/google').set('X-Forwarded-Proto', 'https').expect(302);
+    const location = new URL(start.headers.location as string);
+    assert.equal(location.origin + location.pathname, 'https://accounts.google.com/o/oauth2/v2/auth');
+    assert.equal(location.searchParams.get('scope'), 'openid email profile');
+    assert.equal(location.searchParams.get('code_challenge_method'), 'S256');
+    assert.ok(location.searchParams.get('state'));
+    const cookie = ([] as string[]).concat(start.headers['set-cookie'] ?? []).join(';');
+    assert.match(cookie, /HttpOnly/i);
+    assert.match(cookie, /Secure/i, 'production session cookies are Secure');
+    assert.match(cookie, /SameSite=Lax/i);
+  });
+});
+
+describe('request logging', () => {
+  it('drops query strings, which can carry the OAuth authorization code', () => {
+    const logged = requestLogSerializers.req({ method: 'GET', url: '/api/auth/google/callback?code=secret-code&state=s', query: { code: 'secret-code' } });
+    assert.equal(logged.url, '/api/auth/google/callback');
+    assert.equal(logged.query, undefined);
+    assert.ok(!JSON.stringify(logged).includes('secret-code'));
   });
 });

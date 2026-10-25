@@ -6,22 +6,24 @@ import { listSenders } from '../../domain/senders.js';
 import type { PrismaClient } from '../../lib/database.js';
 import { notFound, unauthenticated } from '../../lib/errors.js';
 
-const pagination = {
+export const pagination = {
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
 };
+/** `?status=SENT,FAILED` (case-insensitive). */
+export const statusFilter = z
+  .string()
+  .optional()
+  .transform((value) => value?.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean))
+  .pipe(z.array(z.enum(EMAIL_STATUSES)).optional());
 const listBatchesQuery = z.object(pagination);
 const listEmailsQuery = z.object({
   ...pagination,
-  status: z
-    .string()
-    .optional()
-    .transform((value) => value?.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean))
-    .pipe(z.array(z.enum(EMAIL_STATUSES)).optional()),
+  status: statusFilter,
   order: z.enum(['asc', 'desc']).default('desc'),
 });
 
-function userId(req: Request): string {
+export function userId(req: Request): string {
   if (!req.user) throw unauthenticated();
   return req.user.id;
 }

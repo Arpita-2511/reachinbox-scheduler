@@ -102,8 +102,8 @@ Windows are `RATE_LIMIT_WINDOW_MS` long (one hour by default) and start at multi
 |---|---|
 | `PENDING` | Recorded; not handled yet |
 | `SKIPPED` | The sender's user has no Slack connection (`notification_error` = "Slack not connected"); no error, no retry |
-| `SENT` | A Slack message was delivered. Only set once delivery exists (Phase 6) |
-| `FAILED` | Delivery failed (Phase 6) |
+| `SENT` | The Slack message was delivered (`chat.postMessage`, or the install's incoming webhook if the bot is not in the channel); `notified_at` is set |
+| `FAILED` | Delivery failed permanently: the token was revoked (the connection is then removed) or Slack rejected the message; temporary Slack errors are retried by BullMQ first (3 attempts) |
 
 If queueing the notification fails, the event stays `PENDING` and the reconciler queues it, but only when its job is missing, and only for events from the last 24 hours.
 
@@ -128,7 +128,7 @@ The outbox relay and the reconciler are recovery loops, not schedulers. Send tim
 
 ## Known limits
 
-- **Ambiguous outcomes need a human decision.** `UNKNOWN` is shown as "failed" in the Sent tab, with the reason. Retrying it may duplicate the email.
+- **Ambiguous outcomes need a human decision.** `UNKNOWN` is shown as "Unconfirmed" in the Sent view, with the reason. Retrying it may duplicate the email.
 - **A worker that is hung (not dead) beyond the lease** may see its email marked `UNKNOWN` while its SMTP call is still running. If that call later succeeds, the email is corrected to `SENT` (`sent_late` event), so the record ends up accurate.
 - **Recovery timing.** After a worker crash mid-send, the email becomes `UNKNOWN` once its claim expires (up to `PROCESSING_LEASE_MS` plus one reconciler interval). BullMQ hands the crashed job to another worker after its lock expires (about 30 s); that run skips the email.
 - **A failed reservation release can let one send go uncounted.** After every attempt the worker releases the email's reservation binding in Redis (the reconciler does the same for emails whose worker died). If Redis is unavailable at exactly that moment, the release fails and the binding stays until it expires, 5 minutes after its slot. If a user manually retries that email within those 5 minutes, the retry can reuse the old, already-counted slot instead of reserving a new one, so that one send is not counted against the window. This needs both a Redis failure during the release and a manual retry within the grace period; it affects at most one send per occurrence, and normal operation is not affected.
@@ -158,9 +158,10 @@ The outbox relay and the reconciler are recovery loops, not schedulers. Send tim
 
 The limiter itself is tested against Redis with a fixed clock (`test/integration/send-slot-limiter.test.ts`): window boundaries, both gaps, idempotency, each cap, ordering, no blocking between batches, 1000 emails over five windows of 200, concurrent callers on separate connections, and release semantics. Notification triggers are tested in `test/integration/rate-limit-notifications.test.ts`.
 
-### Open issue: intermittent reliability-test failure (unresolved)
+### Open issue: intermittent reliability-test failures (unresolved)
 
 - **What happened:** scenarios 6 (SMTP 421, 421, 250 retry flow) and 8 (worker crash after the server received the message → `UNKNOWN`, no automatic resend) failed together in 1 of 9 full `npm test` runs (Phase 4 checkpoint review, 2026-10-24). Both then passed in 5 consecutive full runs, in 2 isolated runs of `smtp-failures.test.ts`, and in the latest full run.
+- **Second occurrence, different scenario:** scenario 5 (two worker processes → each email sent exactly once) failed once in a full run on 2026-10-25, during the search-indexing stage. Only the test's name was captured, not its assertion. In that same run the test worker processes were (wrongly) indexing into the development search alias; that was fixed, but it is not proven to be the cause. Scenario 5 then passed in 3 isolated runs and in every later full run.
 - **Root cause: not confirmed.** The failing run's assertion messages were not captured. Possible causes, none proven:
   - another process using the test database or Redis DB 15 at the same time;
   - for scenario 8, a roughly 20 s margin between the test's 75 s wait and BullMQ's stalled-job recovery (one queue-wide check per 30 s, and a job must be seen without a lock in two consecutive checks).

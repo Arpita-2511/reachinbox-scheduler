@@ -32,7 +32,8 @@ const envSchema = z.object({
   DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
   REDIS_URL: z.url({ protocol: /^rediss?$/ }),
   ELASTICSEARCH_URL: z.url({ protocol: /^https?$/ }),
-  ELASTICSEARCH_INDEX: z.string().min(1).default('emails'),
+  // The search alias; the concrete indices behind it are named "<alias>-v<n>".
+  ELASTICSEARCH_INDEX: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,100}$/, 'must be lowercase letters, digits, "-" or "_"').default('emails'),
   SESSION_SECRET: z.preprocess(
     emptyToUndefined,
     z.string({ error: 'is required' }).min(32, 'must be at least 32 characters'),
@@ -41,6 +42,7 @@ const envSchema = z.object({
   ADMIN_EMAILS: z.string().default(''),
   DEV_LOGIN_ENABLED: z.preprocess(emptyToUndefined, z.stringbool().default(false)),
   OUTBOX_POLL_MS: z.coerce.number().int().min(100).max(60_000).default(2000),
+  SEARCH_SYNC_INTERVAL_MS: z.coerce.number().int().min(250).max(300_000).default(2000),
   PROCESSING_LEASE_MS: z.coerce.number().int().min(10_000).max(3_600_000).default(120_000),
   SEND_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
   // At least 500 ms so jittered retries stay above the worker's 250 ms early-claim tolerance.
@@ -53,6 +55,57 @@ const envSchema = z.object({
   MAX_EMAILS_PER_HOUR: z.coerce.number().int().min(0).max(1_000_000).default(0),
   // Length of a rate-limit window. One hour in production; shorter only for tests and demos.
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).max(86_400_000).default(3_600_000),
+  // Google OAuth is enabled when a client id or secret is set; then all three are required.
+  GOOGLE_CLIENT_ID: z.preprocess(emptyToUndefined, z.string().optional()),
+  GOOGLE_CLIENT_SECRET: z.preprocess(emptyToUndefined, z.string().optional()),
+  GOOGLE_CALLBACK_URL: z.preprocess(emptyToUndefined, z.string().optional()),
+  // Slack OAuth is enabled when a client id or secret is set; then all three are required.
+  SLACK_CLIENT_ID: z.preprocess(emptyToUndefined, z.string().optional()),
+  SLACK_CLIENT_SECRET: z.preprocess(emptyToUndefined, z.string().optional()),
+  SLACK_REDIRECT_URL: z.preprocess(emptyToUndefined, z.string().optional()),
+}).superRefine((env, ctx) => {
+  if (env.SLACK_CLIENT_ID === undefined && env.SLACK_CLIENT_SECRET === undefined) return;
+  const problem = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
+  if (!env.SLACK_CLIENT_ID) problem('SLACK_CLIENT_ID', 'is required when Slack is configured');
+  else if (!/^\d+\.\d+$/.test(env.SLACK_CLIENT_ID)) problem('SLACK_CLIENT_ID', 'must be a Slack client id (digits.digits, from Basic Information)');
+  if (!env.SLACK_CLIENT_SECRET) problem('SLACK_CLIENT_SECRET', 'is required when Slack is configured');
+  if (!env.SLACK_REDIRECT_URL) {
+    problem('SLACK_REDIRECT_URL', 'is required when Slack is configured');
+    return;
+  }
+  let redirect: URL;
+  try {
+    redirect = new URL(env.SLACK_REDIRECT_URL);
+  } catch {
+    problem('SLACK_REDIRECT_URL', 'must be an absolute https URL');
+    return;
+  }
+  // Slack accepts only HTTPS redirect URLs (in development: the ngrok tunnel).
+  if (redirect.protocol !== 'https:') problem('SLACK_REDIRECT_URL', 'must use https (Slack requires it; use the ngrok URL in development)');
+  else if (redirect.pathname !== '/api/slack/callback') problem('SLACK_REDIRECT_URL', 'must end with the path /api/slack/callback');
+}).superRefine((env, ctx) => {
+  if (env.GOOGLE_CLIENT_ID === undefined && env.GOOGLE_CLIENT_SECRET === undefined) return;
+  const problem = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
+  if (!env.GOOGLE_CLIENT_ID) problem('GOOGLE_CLIENT_ID', 'is required when Google login is configured');
+  else if (!/^[\w.-]+\.apps\.googleusercontent\.com$/.test(env.GOOGLE_CLIENT_ID)) {
+    problem('GOOGLE_CLIENT_ID', 'must be a Google OAuth client id ending in .apps.googleusercontent.com');
+  }
+  if (!env.GOOGLE_CLIENT_SECRET) problem('GOOGLE_CLIENT_SECRET', 'is required when Google login is configured');
+  if (!env.GOOGLE_CALLBACK_URL) {
+    problem('GOOGLE_CALLBACK_URL', 'is required when Google login is configured');
+    return;
+  }
+  let callback: URL;
+  try {
+    callback = new URL(env.GOOGLE_CALLBACK_URL);
+  } catch {
+    problem('GOOGLE_CALLBACK_URL', 'must be an absolute http(s) URL');
+    return;
+  }
+  if (callback.protocol !== 'http:' && callback.protocol !== 'https:') problem('GOOGLE_CALLBACK_URL', 'must be an absolute http(s) URL');
+  else if (callback.pathname !== '/api/auth/google/callback') problem('GOOGLE_CALLBACK_URL', 'must end with the path /api/auth/google/callback');
+  // Production cookies are Secure, so the OAuth round trip must use HTTPS there.
+  if (env.NODE_ENV === 'production' && callback.protocol !== 'https:') problem('GOOGLE_CALLBACK_URL', 'must use https in production');
 });
 
 export interface AppConfig {
@@ -74,6 +127,8 @@ export interface AppConfig {
   devLoginEnabled: boolean;
   /** How often the worker's outbox relay looks for jobs that were saved but not yet queued. */
   outboxPollMs: number;
+  /** How often the worker copies changed emails from PostgreSQL to the Elasticsearch index. */
+  searchSyncIntervalMs: number;
   /** How long a worker's claim on an email (status PROCESSING) is valid. */
   processingLeaseMs: number;
   /** Total SMTP attempts per email for temporary failures (4xx, connection errors). */
@@ -85,6 +140,22 @@ export interface AppConfig {
   /** Jobs each email worker process handles in parallel. */
   workerConcurrency: number;
   rateLimits: RateLimitConfig;
+  /** Google OAuth login; null when not configured (the login routes are then not registered). */
+  google: GoogleOAuthConfig | null;
+  /** Slack OAuth ("Connect Slack"); null when not configured (the Slack routes are then not registered). */
+  slack: SlackOAuthConfig | null;
+}
+
+export interface SlackOAuthConfig {
+  clientId: string;
+  clientSecret: string;
+  redirectUrl: string;
+}
+
+export interface GoogleOAuthConfig {
+  clientId: string;
+  clientSecret: string;
+  callbackUrl: string;
 }
 
 export interface RateLimitConfig {
@@ -151,6 +222,7 @@ export function parseEnv(raw: NodeJS.ProcessEnv): AppConfig {
     ),
     devLoginEnabled: env.DEV_LOGIN_ENABLED && !isProduction,
     outboxPollMs: env.OUTBOX_POLL_MS,
+    searchSyncIntervalMs: env.SEARCH_SYNC_INTERVAL_MS,
     processingLeaseMs: env.PROCESSING_LEASE_MS,
     sendMaxAttempts: env.SEND_MAX_ATTEMPTS,
     sendBackoffMs: env.SEND_BACKOFF_MS,
@@ -162,5 +234,13 @@ export function parseEnv(raw: NodeJS.ProcessEnv): AppConfig {
       maxGlobalPerWindow: env.MAX_EMAILS_PER_HOUR,
       windowMs: env.RATE_LIMIT_WINDOW_MS,
     },
+    google:
+      env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.GOOGLE_CALLBACK_URL
+        ? { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET, callbackUrl: env.GOOGLE_CALLBACK_URL }
+        : null,
+    slack:
+      env.SLACK_CLIENT_ID && env.SLACK_CLIENT_SECRET && env.SLACK_REDIRECT_URL
+        ? { clientId: env.SLACK_CLIENT_ID, clientSecret: env.SLACK_CLIENT_SECRET, redirectUrl: env.SLACK_REDIRECT_URL }
+        : null,
   };
 }

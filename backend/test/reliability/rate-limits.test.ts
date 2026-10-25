@@ -167,6 +167,10 @@ describe('rate limits across worker processes', () => {
       const first = worker({ MAX_EMAILS_PER_HOUR_PER_SENDER: '2' });
       subject.processes.push(first);
       const s = await sender();
+      // Schedule just after a window boundary, with the worker ready, so the first window's 2 sends
+      // and the 4 deferrals happen inside one window (a boundary mid-way would send the next 2 at once).
+      await first.waitForLog('Worker ready');
+      await waitFor(async () => Date.now() % WINDOW_MS < 300, WINDOW_MS + 1000, 20);
       const ids = await s.batch(6);
       subject.emailIds.push(...ids);
       subject.messageIds.push(...ids.map(messageId));

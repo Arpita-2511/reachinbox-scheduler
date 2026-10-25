@@ -1,6 +1,6 @@
 import session from 'express-session';
 import request from 'supertest';
-import { createApp } from '../../src/api/app.js';
+import { createApp, type AppDependencies } from '../../src/api/app.js';
 import type { AppConfig } from '../../src/config/env.js';
 import { loadDotenvFile, parseEnv } from '../../src/config/env.js';
 import { createSecretBox } from '../../src/lib/crypto.js';
@@ -26,6 +26,14 @@ export const TEST_RATE_LIMIT_ENV = {
   MAX_EMAILS_PER_HOUR_PER_SENDER: '10000',
   MAX_EMAILS_PER_HOUR: '0',
   RATE_LIMIT_WINDOW_MS: '3600000',
+  // Never inherit real Google credentials from the developer's .env; Google tests set fake ones.
+  GOOGLE_CLIENT_ID: '',
+  GOOGLE_CLIENT_SECRET: '',
+  // Same for Slack: tests that need it use a local fake Slack with fake credentials.
+  SLACK_CLIENT_ID: '',
+  SLACK_CLIENT_SECRET: '',
+  // Worker processes started by tests index the TEST database: never into the development alias.
+  ELASTICSEARCH_INDEX: 'reachinbox-test-emails',
 } as const;
 
 /** Returns TEST_DATABASE_URL, refusing anything that is not clearly a test database. */
@@ -112,7 +120,7 @@ export function createSender(
 }
 
 /** API app wired to the test database with an in-memory session store. */
-export function createTestApp(db: Database, enqueuer: EmailEnqueuer, configOverrides: Record<string, string> = {}) {
+export function createTestApp(db: Database, enqueuer: EmailEnqueuer, configOverrides: Record<string, string> = {}, extra: Pick<AppDependencies, 'search' | 'dashboardQueues'> = {}) {
   const config = integrationConfig(configOverrides);
   const ok = async () => 'ok';
   return createApp({
@@ -122,6 +130,7 @@ export function createTestApp(db: Database, enqueuer: EmailEnqueuer, configOverr
     sessionStore: new session.MemoryStore(),
     health: { postgres: ok, redis: ok, elasticsearch: ok },
     enqueuer,
+    ...extra,
   });
 }
 

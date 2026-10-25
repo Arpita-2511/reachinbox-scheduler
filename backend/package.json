@@ -14,6 +14,7 @@
     "dev:worker": "tsx watch src/worker/index.ts",
     "start:worker": "node dist/worker/index.js",
     "sender:ethereal": "tsx src/scripts/create-ethereal-sender.ts",
+    "search:reindex": "tsx src/scripts/reindex-search.ts",
     "typecheck": "prisma generate && tsc --noEmit",
     "build": "prisma generate && tsc -p tsconfig.build.json",
     "check:infra": "tsx src/scripts/check-infra.ts",
@@ -31,6 +32,8 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@bull-board/api": "9.10.4",
+    "@bull-board/express": "9.10.4",
     "@elastic/elasticsearch": "^9.5.1",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",

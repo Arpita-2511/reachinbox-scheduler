@@ -1,5 +1,6 @@
 // Worker process: sends due emails, publishes outbox rows and reconciles Redis with PostgreSQL.
 // Runs separately from the API.  Usage (from backend/):  npm run dev:worker
+import { Client as ElasticClient } from '@elastic/elasticsearch';
 import { UnrecoverableError, Worker } from 'bullmq';
 import { loadConfigOrExit } from '../config/env.js';
 import { createSecretBox } from '../lib/crypto.js';
@@ -15,6 +16,8 @@ import { createReconciler } from '../queue/reconciler.js';
 import { createNotificationEnqueuer, createNotificationQueue, NOTIFICATIONS_QUEUE, notificationJobDataSchema, type NotificationJobData } from '../queue/notification-queue.js';
 import { createSenderLimitRecorder } from '../domain/rate-limit-events.js';
 import { createNotificationProcessor } from './notification-processor.js';
+import { createSlackMessenger } from '../integrations/slack.js';
+import { createEmailIndexer } from '../search/email-indexer.js';
 import { createEmailJobHandler } from './email-job-handler.js';
 import { createEmailSendProcessor } from './email-send-processor.js';
 
@@ -62,18 +65,30 @@ worker.on('failed', (job, err) => logger.warn({ jobId: job?.id, reason: err.mess
 worker.on('error', (err) => logger.error({ err }, 'Worker error'));
 worker.on('ready', () => logger.info({ queue: EMAIL_SEND_QUEUE, concurrency: config.workerConcurrency }, 'Worker ready'));
 
-const processNotification = createNotificationProcessor({ prisma: db.prisma, logger });
+const processNotification = createNotificationProcessor({
+  prisma: db.prisma,
+  logger,
+  secretBox: createSecretBox(config.encryptionKey),
+  messenger: createSlackMessenger(),
+  windowMs: config.rateLimits.windowMs,
+});
 const notificationWorker = new Worker<NotificationJobData>(
   NOTIFICATIONS_QUEUE,
   async (job) => {
     const data = notificationJobDataSchema.safeParse(job.data);
     if (!data.success) throw new UnrecoverableError('Invalid notification payload');
-    return processNotification(BigInt(data.data.eventId));
+    // BullMQ retries temporary Slack failures; the last attempt records FAILED instead of throwing.
+    const finalAttempt = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
+    return processNotification(BigInt(data.data.eventId), { finalAttempt });
   },
   { connection: notificationConnection, concurrency: 1 },
 );
 notificationWorker.on('failed', (job, err) => logger.warn({ jobId: job?.id, reason: err.message }, 'Notification job failed'));
 notificationWorker.on('error', (err) => logger.error({ err }, 'Notification worker error'));
+
+// Search indexing runs beside delivery, never in its path: an Elasticsearch outage only delays search.
+const elastic = new ElasticClient({ node: config.elasticsearchUrl, requestTimeout: 10_000, maxRetries: 0 });
+const searchIndexer = createEmailIndexer({ prisma: db.prisma, es: elastic, alias: config.elasticsearchIndex, logger });
 
 const relay = createOutboxRelay({ prisma: db.prisma, enqueuer, logger });
 const reconciler = createReconciler({
@@ -82,17 +97,18 @@ const reconciler = createReconciler({
 });
 relay.start(config.outboxPollMs);
 reconciler.start(config.reconcileIntervalMs); // first run immediately: repairs state left by a crash
+searchIndexer.start(config.searchSyncIntervalMs);
 
 handleShutdown(
   logger,
   async () => {
-    await Promise.all([relay.stop(), reconciler.stop()]);
+    await Promise.all([relay.stop(), reconciler.stop(), searchIndexer.stop()]);
     logger.info('Waiting for active jobs to finish');
     // Both let the job in progress finish; new jobs are not picked up.
     await Promise.all([worker.close(), notificationWorker.close()]);
     await Promise.all([emailQueue.close(), notificationQueue.close()]);
     mailer.close();
-    await Promise.allSettled([workerConnection.quit(), notificationConnection.quit(), producerConnection.quit()]);
+    await Promise.allSettled([workerConnection.quit(), notificationConnection.quit(), producerConnection.quit(), elastic.close()]);
     await db.close();
   },
   SHUTDOWN_TIMEOUT_MS,

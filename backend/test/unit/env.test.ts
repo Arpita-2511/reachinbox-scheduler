@@ -116,3 +116,84 @@ describe('rate-limit and concurrency configuration', () => {
     }
   });
 });
+
+describe('Google OAuth configuration', () => {
+  const google = {
+    GOOGLE_CLIENT_ID: '1234-abc.apps.googleusercontent.com',
+    GOOGLE_CLIENT_SECRET: 'fake-client-secret-for-tests',
+    GOOGLE_CALLBACK_URL: 'http://localhost:4000/api/auth/google/callback',
+  };
+
+  it('is disabled when no client id or secret is set (the callback URL alone does not enable it)', () => {
+    assert.equal(parseEnv(validRawEnv()).google, null);
+    assert.equal(parseEnv(validRawEnv({ GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '', GOOGLE_CALLBACK_URL: google.GOOGLE_CALLBACK_URL })).google, null);
+  });
+
+  it('is enabled with a complete configuration', () => {
+    assert.deepEqual(parseEnv(validRawEnv(google)).google, {
+      clientId: google.GOOGLE_CLIENT_ID, clientSecret: google.GOOGLE_CLIENT_SECRET, callbackUrl: google.GOOGLE_CALLBACK_URL,
+    });
+  });
+
+  it('requires all three values once either credential is set', () => {
+    assert.match(configErrorFor({ GOOGLE_CLIENT_ID: google.GOOGLE_CLIENT_ID }).message, /GOOGLE_CLIENT_SECRET: is required when Google login is configured/);
+    const onlySecret = configErrorFor({ GOOGLE_CLIENT_SECRET: google.GOOGLE_CLIENT_SECRET });
+    assert.match(onlySecret.message, /GOOGLE_CLIENT_ID: is required/);
+    assert.match(onlySecret.message, /GOOGLE_CALLBACK_URL: is required/);
+  });
+
+  it('rejects malformed values without echoing the secret', () => {
+    assert.match(configErrorFor({ ...google, GOOGLE_CLIENT_ID: 'not-a-google-client' }).message, /GOOGLE_CLIENT_ID: must be a Google OAuth client id/);
+    assert.match(configErrorFor({ ...google, GOOGLE_CALLBACK_URL: 'localhost:4000/callback' }).message, /GOOGLE_CALLBACK_URL: must be an absolute http\(s\) URL/);
+    assert.match(configErrorFor({ ...google, GOOGLE_CALLBACK_URL: 'ftp://localhost/api/auth/google/callback' }).message, /must be an absolute http\(s\) URL/);
+    assert.match(configErrorFor({ ...google, GOOGLE_CALLBACK_URL: 'http://localhost:4000/auth/callback' }).message, /must end with the path \/api\/auth\/google\/callback/);
+    const err = configErrorFor({ ...google, GOOGLE_CLIENT_ID: 'bad' });
+    assert.ok(!err.message.includes(google.GOOGLE_CLIENT_SECRET));
+  });
+
+  it('requires an https callback in production', () => {
+    assert.match(configErrorFor({ ...google, NODE_ENV: 'production' }).message, /GOOGLE_CALLBACK_URL: must use https in production/);
+    const config = parseEnv(validRawEnv({ ...google, NODE_ENV: 'production', GOOGLE_CALLBACK_URL: 'https://demo.example.com/api/auth/google/callback' }));
+    assert.equal(config.google?.callbackUrl, 'https://demo.example.com/api/auth/google/callback');
+  });
+});
+
+describe('Slack OAuth configuration', () => {
+  const slack = {
+    SLACK_CLIENT_ID: '1111111111.2222222222',
+    SLACK_CLIENT_SECRET: 'fake-slack-client-secret-for-tests',
+    SLACK_REDIRECT_URL: 'https://example.ngrok-free.dev/api/slack/callback',
+  };
+
+  it('is disabled unless a client id or secret is set', () => {
+    assert.equal(parseEnv(validRawEnv()).slack, null);
+    assert.equal(parseEnv(validRawEnv({ SLACK_REDIRECT_URL: slack.SLACK_REDIRECT_URL })).slack, null);
+  });
+
+  it('is enabled with a complete configuration', () => {
+    assert.deepEqual(parseEnv(validRawEnv(slack)).slack, { clientId: slack.SLACK_CLIENT_ID, clientSecret: slack.SLACK_CLIENT_SECRET, redirectUrl: slack.SLACK_REDIRECT_URL });
+  });
+
+  it('requires all three values, a Slack-shaped client id and an https callback path, without echoing the secret', () => {
+    assert.match(configErrorFor({ SLACK_CLIENT_ID: slack.SLACK_CLIENT_ID }).message, /SLACK_CLIENT_SECRET: is required/);
+    assert.match(configErrorFor({ SLACK_CLIENT_SECRET: slack.SLACK_CLIENT_SECRET }).message, /SLACK_REDIRECT_URL: is required/);
+    assert.match(configErrorFor({ ...slack, SLACK_CLIENT_ID: 'abc' }).message, /SLACK_CLIENT_ID: must be a Slack client id/);
+    assert.match(configErrorFor({ ...slack, SLACK_REDIRECT_URL: 'http://localhost:4000/api/slack/callback' }).message, /SLACK_REDIRECT_URL: must use https/);
+    assert.match(configErrorFor({ ...slack, SLACK_REDIRECT_URL: 'https://example.ngrok-free.dev/slack' }).message, /must end with the path \/api\/slack\/callback/);
+    assert.match(configErrorFor({ ...slack, SLACK_REDIRECT_URL: 'not a url' }).message, /must be an absolute https URL/);
+    assert.ok(!configErrorFor({ ...slack, SLACK_CLIENT_ID: 'abc' }).message.includes(slack.SLACK_CLIENT_SECRET));
+  });
+});
+
+describe('search configuration', () => {
+  it('defaults to the "emails" alias and a 2 s sync interval', () => {
+    const config = parseEnv(validRawEnv());
+    assert.equal(config.elasticsearchIndex, 'emails');
+    assert.equal(config.searchSyncIntervalMs, 2000);
+  });
+
+  it('rejects index names Elasticsearch would refuse and out-of-range sync intervals', () => {
+    assert.match(configErrorFor({ ELASTICSEARCH_INDEX: 'Emails*' }).message, /ELASTICSEARCH_INDEX/);
+    assert.match(configErrorFor({ SEARCH_SYNC_INTERVAL_MS: '10' }).message, /SEARCH_SYNC_INTERVAL_MS/);
+  });
+});
