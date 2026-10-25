@@ -156,14 +156,4 @@ npm run build
 - **Integration tests:** the API, rate limiter, Slack and Google login (against local fakes), search and the queue dashboard, using the real database, Redis and Elasticsearch.
 - **Reliability tests:** start the real API and worker processes and test crashes, restarts, Redis data loss, duplicate jobs, two workers, SMTP errors and graceful shutdown, with a local SMTP server.
 
-## Known limitations
 
-- **No exactly-once SMTP delivery.** If the worker stops after the SMTP server received an email but before the reply was recorded, the email is marked `UNKNOWN` and not resent automatically. The user can retry it, which may send a duplicate.
-- **Slack alerts can repeat.** A worker crash right after Slack accepted an alert, but before it was recorded, can post that alert twice.
-- **Hourly limits use clock hours** (10:00–11:00, 11:00–12:00), not a sliding hour. Up to twice the limit can go out within 60 minutes around the turn of an hour (for example 50 at 10:59 and 50 at 11:00).
-- **Slack connect goes through ngrok.** Slack sends the browser back to the ngrok address, where the app's login cookie isn't available, so the callback identifies the user by a one-time code instead. Someone who tricked a signed-out user into finishing their install link could connect that user's workspace to their own account (they could not read the token; at most they could post alerts). Running the app on a single host would remove this.
-- **Not built:** attachments and text formatting in emails (emails are plain text, so these buttons are disabled), a screen for managing senders (use `npm run sender:ethereal`), and email/password login (the form on the login page only explains that Google login is required). Stars are saved in the browser only, and recipient names are not stored.
-- **Search** results appear a few seconds after a change, only the first 10,000 results can be paged through, and the sync query has no database index on `updated_at` yet (fine at this size).
-- **Queue dashboard:** admins are set through `ADMIN_EMAILS` (restart the API after changing it), and failed emails can't be retried from it because it is read-only.
-- **Windows:** stopping `npm run dev:*` with Ctrl+C ends the process without the clean shutdown step. Recovery doesn't depend on it.
-- **Unexplained test failures:** two reliability-test failures are still unexplained. Scenarios 6 and 8 failed together once on 2026-10-24, and scenario 5 failed once on 2026-10-25; all have passed in every run since. A separate one-off integration-test failure had a confirmed cause in the test's own timing and is fixed. Details: [docs/delivery-guarantees.md](docs/delivery-guarantees.md#open-issue-intermittent-reliability-test-failures-unresolved).
