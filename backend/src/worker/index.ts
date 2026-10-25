@@ -1,4 +1,5 @@
-// Worker process: sends due emails, publishes outbox rows and reconciles Redis with PostgreSQL.
+// Worker process: sends due emails, delivers Slack rate-limit alerts, keeps the search index in sync,
+// and runs the recovery loops (outbox relay, reconciler).
 // Runs separately from the API.  Usage (from backend/):  npm run dev:worker
 import { Client as ElasticClient } from '@elastic/elasticsearch';
 import { UnrecoverableError, Worker } from 'bullmq';

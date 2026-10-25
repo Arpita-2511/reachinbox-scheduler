@@ -1,4 +1,4 @@
-// Rate-limit events and the notification trigger (SLACK-03 / SLACK-04 scope for Phase 5).
+// Rate-limit events, the notification trigger and Slack delivery (SLACK-03/04/05), against a local fake Slack.
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import { Redis } from 'ioredis';

@@ -60,7 +60,7 @@ export function createApp(deps: AppDependencies): Express {
   const app = express();
 
   app.disable('x-powered-by');
-  // The Vite dev proxy (and later the ngrok tunnel) forwards from loopback.
+  // The Vite dev proxy and the ngrok tunnel forward from loopback.
   app.set('trust proxy', 'loopback');
 
   app.use(

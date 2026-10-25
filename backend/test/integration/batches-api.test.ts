@@ -128,7 +128,7 @@ describe('POST /api/batches', () => {
 });
 
 describe('idempotency', () => {
-  it('replays a batch created before Phase 5 (stored delay 0) when the delay is omitted', async () => {
+  it('replays a batch created by an earlier version (stored delay 0) when the delay is omitted', async () => {
     const body = validBody();
     const legacy = await prisma.emailBatch.create({
       data: {

@@ -3,7 +3,7 @@
 // is simply ignored because it contains no address. Addresses are lower-cased and de-duplicated, keeping
 // the first occurrence, so the count shown is exactly what will be scheduled.
 
-/** Same rule as the backend's emailAddress schema in spirit: one @, a dotted domain, no spaces. */
+/** A deliberately simple check for the detected count (one @, a dotted domain, no spaces); the API validates every address again. */
 const EMAIL = /^[^\s@"'<>(),;:]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/;
 
 export interface ParsedRecipients {

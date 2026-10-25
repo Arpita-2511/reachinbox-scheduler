@@ -1,4 +1,4 @@
-// Gate B: graceful shutdown of both processes, with explicit completion logs and exit code 0.
+// Scenario B: graceful shutdown of both processes, with explicit completion logs and exit code 0.
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { after, before, beforeEach, describe, it } from 'node:test';

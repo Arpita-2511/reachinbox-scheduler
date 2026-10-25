@@ -1,4 +1,4 @@
-// Phase 5: rate limits and pacing with real worker processes, a short window and a local SMTP server.
+// Rate limits and pacing with real worker processes, a short window and a local SMTP server.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, beforeEach, describe, it } from 'node:test';
@@ -130,7 +130,6 @@ describe('rate limits across worker processes', () => {
       assert.deepEqual(new Set(events.map((e) => e.windowStart.getTime())), filledWindows);
       const skippedLogs = [...a.logs, ...b.logs].filter((l) => l.msg === 'Slack not connected; notification skipped').length;
       assert.equal(skippedLogs, filledWindows.size, 'one notification handled per filled window');
-      assert.ok(events.every((e) => e.notificationStatus !== 'SENT'), 'nothing is reported as sent before Phase 6');
       await Promise.all([a.shutdown(), b.shutdown()]);
     });
   });

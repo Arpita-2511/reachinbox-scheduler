@@ -6,7 +6,7 @@ import type { Redis } from 'ioredis';
  *  - sender-wide minimum gap between any two sends of a sender (all batches);
  *  - batch gap between emails of the same batch, which also keep their order;
  *  - per-window caps for the sender, the batch and (optionally) all senders.
- * A slot counts towards the caps once reserved, even if the SMTP attempt then fails (D4).
+ * A slot counts towards the caps once reserved, even if the SMTP attempt then fails.
  *
  * Keys (all under `prefix`): `res:<email>` binding, `sender:<id>:slots` / `batch:<id>:slots` sorted
  * sets of reserved times, `batch:<id>:last` ordering pointer, `count:<scope>:<window>` counters.
@@ -173,7 +173,7 @@ export class RateLimiterError extends Error {
 export interface SendSlotLimiter {
   reserve(request: ReservationRequest): Promise<Reservation>;
   /**
-   * Drops an email's reservation binding. `retry` also frees its spacing entries (D2: a temporary
+   * Drops an email's reservation binding. `retry` also frees its spacing entries (a temporary
    * failure's retry needs a new slot); `consume` keeps them, because the send really happened.
    * Window counters are never decremented. With `expectedSlotMs`, only that exact reservation is released.
    */

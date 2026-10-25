@@ -72,15 +72,14 @@ export function authRouter(prisma: PrismaClient, config: AppConfig, { logger, go
           logger.warn({ reason: info?.refusal ?? (denied ? 'access_denied' : 'invalid_callback') }, 'Google login failed');
           return res.redirect(loginFailed(denied ? 'access_denied' : 'login_failed'));
         }
-        // A fresh session id for the signed-in user (session fixation defence).
         startUserSession(req, user.id).then(() => res.redirect(`${config.appOrigin}/`), next);
       };
       (passport.authenticate('google', { session: false }, handle) as RequestHandler)(req, res, next);
     });
   }
 
-  // Development-only login as a seeded user. Never available in production (see config/env.ts).
-  // The route does not exist at all unless explicitly enabled outside production.
+  // Development-only password-less login, used by the tests. Not registered unless
+  // DEV_LOGIN_ENABLED=true outside production (see config/env.ts).
   if (config.devLoginEnabled) {
     router.post('/auth/dev-login', async (req, res) => {
       const { email } = devLoginBody.parse(req.body ?? {});

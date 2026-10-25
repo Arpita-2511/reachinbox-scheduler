@@ -1,4 +1,4 @@
-// Scenarios 1-3 and gate A: restarts, crashes and Redis outages never lose or repeat an email.
+// Scenarios 1-3 and A: restarts, crashes and Redis outages never lose or repeat an email.
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import { emailJobId } from '../../src/queue/email-queue.js';

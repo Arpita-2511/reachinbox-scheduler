@@ -1,18 +1,8 @@
 # Delivery guarantees
 
-What the scheduler promises about each email, what it does not promise, and why.
-Requirements: PERS-01 to PERS-04 in [assignment/requirements.md](assignment/requirements.md) (brief L19, L65–L66, L120–L124).
+The detailed reference behind the [README's Project overview section](../README.md#project-overview): every state transition, failure case and recovery path, with the tests that prove them. Requirements: PERS-01 to PERS-04 in [assignment/requirements.md](assignment/requirements.md) (brief L19, L65–L66, L120–L124).
 
-## Summary
-
-| Promise | How it is achieved |
-|---|---|
-| A scheduled email is never lost: not on API crashes, worker crashes, restarts, or Redis data loss | PostgreSQL is the source of truth. A transactional outbox and a reconciler re-create any missing BullMQ job from it |
-| An email is never sent before its scheduled time, or before its reserved send slot | Each email is a BullMQ delayed job; the worker checks `scheduled_at` / `next_attempt_at`, then sends only at the slot the rate limiter reserved for it |
-| Rate limits and pacing hold across any number of workers; emails over a limit are deferred, never dropped | One atomic Redis script reserves every send slot (see "Rate limits and pacing") |
-| After a restart, future emails still go out at their original time | Delayed jobs live in Redis with AOF persistence. If Redis lost them, the reconciler re-creates them with the remaining delay |
-| An email is **never sent twice automatically** | Atomic claim, at-most-once handling of uncertain outcomes, and stable job ids (details below) |
-| Temporary SMTP problems are retried; permanent ones are not | Failures are classified per attempt, with exponential backoff |
+In short: a scheduled email is never lost and never sent twice automatically, and it is never sent before its scheduled time or before the send slot the rate limiter reserved for it. Emails over a limit are deferred, never dropped.
 
 **Not promised: exactly-once delivery.** If the worker dies after the SMTP server received the message but before the server's reply was saved, nobody can know whether it was delivered. The scheduler then chooses **at-most-once**: the email becomes `UNKNOWN` and is never resent automatically. A user may retry it explicitly, accepting that this could deliver a duplicate. Every email carries a fixed `Message-ID: <email-id@sender-domain>`, so a duplicate can always be identified.
 
@@ -77,7 +67,7 @@ Every send needs a **reserved slot**. One Redis Lua script finds and reserves it
 
 | Rule | Scope |
 |---|---|
-| `MIN_DELAY_BETWEEN_EMAILS_MS` between any two sends | Per sender, across all its batches (decision D3) |
+| `MIN_DELAY_BETWEEN_EMAILS_MS` between any two sends | Per sender, across all its batches |
 | The batch's delay between its emails, which also keep their recipient order | Per batch; the effective gap is `max(MIN_DELAY_BETWEEN_EMAILS_MS, batch delay)` |
 | `MAX_EMAILS_PER_HOUR_PER_SENDER` per window, lowered by the sender's own `hourly_limit` | Per sender |
 | The batch's `hourlyLimit` per window (at most the sender's limit) | Per batch |
@@ -90,7 +80,7 @@ Windows are `RATE_LIMIT_WINDOW_MS` long (one hour by default) and start at multi
 2. **Slot later than now:** the email becomes `DEFERRED` with `next_attempt_at` = the slot, and the same BullMQ job is re-delayed to that time. A deferral is not a send attempt (`attempts` is unchanged) and does not use another place in a window. When the job fires again, the email gets its reserved slot back.
 3. **Slot now:** the atomic claim and the send follow, as described above.
 
-**Counting (D4).** An attempt counts towards a window when its slot is reserved, even if SMTP then fails. After a **temporary** failure, the email's reservation and its spacing entry are released (D2), and the retry must reserve a new slot, which counts again. Window counters are never decremented, so concurrent retries cannot overbook a window. After any other outcome (sent, failed, `UNKNOWN`) the reservation is used up.
+**Counting.** An attempt counts towards a window when its slot is reserved, even if SMTP then fails. After a **temporary** failure, the email's reservation and its spacing entry are released, and the retry must reserve a new slot, which counts again. Window counters are never decremented, so concurrent retries cannot overbook a window. After any other outcome (sent, failed, `UNKNOWN`) the reservation is used up.
 
 **If Redis cannot be reached,** no slot is granted and nothing is sent. The email stays in PostgreSQL and its job tries again a few seconds later (or is re-created by the reconciler).
 
@@ -103,7 +93,7 @@ Windows are `RATE_LIMIT_WINDOW_MS` long (one hour by default) and start at multi
 | `PENDING` | Recorded; not handled yet |
 | `SKIPPED` | The sender's user has no Slack connection (`notification_error` = "Slack not connected"); no error, no retry |
 | `SENT` | The Slack message was delivered (`chat.postMessage`, or the install's incoming webhook if the bot is not in the channel); `notified_at` is set |
-| `FAILED` | Delivery failed permanently: the token was revoked (the connection is then removed) or Slack rejected the message; temporary Slack errors are retried by BullMQ first (3 attempts) |
+| `FAILED` | Delivery failed: the token was revoked (the connection is then removed), Slack rejected the message, or a temporary Slack error persisted through BullMQ's 3 attempts |
 
 If queueing the notification fails, the event stays `PENDING` and the reconciler queues it, but only when its job is missing, and only for events from the last 24 hours.
 
@@ -131,8 +121,15 @@ The outbox relay and the reconciler are recovery loops, not schedulers. Send tim
 - **Ambiguous outcomes need a human decision.** `UNKNOWN` is shown as "Unconfirmed" in the Sent view, with the reason. Retrying it may duplicate the email.
 - **A worker that is hung (not dead) beyond the lease** may see its email marked `UNKNOWN` while its SMTP call is still running. If that call later succeeds, the email is corrected to `SENT` (`sent_late` event), so the record ends up accurate.
 - **Recovery timing.** After a worker crash mid-send, the email becomes `UNKNOWN` once its claim expires (up to `PROCESSING_LEASE_MS` plus one reconciler interval). BullMQ hands the crashed job to another worker after its lock expires (about 30 s); that run skips the email.
-- **A failed reservation release can let one send go uncounted.** After every attempt the worker releases the email's reservation binding in Redis (the reconciler does the same for emails whose worker died). If Redis is unavailable at exactly that moment, the release fails and the binding stays until it expires, 5 minutes after its slot. If a user manually retries that email within those 5 minutes, the retry can reuse the old, already-counted slot instead of reserving a new one, so that one send is not counted against the window. This needs both a Redis failure during the release and a manual retry within the grace period; it affects at most one send per occurrence, and normal operation is not affected.
-- **An identical replay with an explicit delay below the minimum can be rejected.** A batch stores only its effective delay, `max(MIN_DELAY_BETWEEN_EMAILS_MS, requested delay)`; neither the requested delay nor the minimum in effect at creation is persisted. If a request set `delayBetweenMs` below the server minimum and `MIN_DELAY_BETWEEN_EMAILS_MS` changes before the same request is replayed with the same `Idempotency-Key`, the replay may get `409 IDEMPOTENCY_KEY_REUSED` instead of the original batch: without a schema change the system cannot always tell an identical request from a changed one. No duplicate batch is created. Replays that omit the delay, or that send a delay at or above the minimum, are not affected.
+- **A failed reservation release can let one send go uncounted.**
+  - Normally: after every attempt the worker releases the email's reservation binding in Redis (the reconciler does the same for emails whose worker died).
+  - If Redis is unavailable at exactly that moment, the release fails and the binding stays until it expires, 5 minutes after its slot.
+  - If a user then manually retries that email within those 5 minutes, the retry can reuse the old, already-counted slot instead of reserving a new one, so that one send is not counted against the window.
+  - Both conditions are needed (a Redis failure during the release *and* a manual retry within the grace period). At most one send per occurrence is affected; normal operation is not.
+- **An identical replay with an explicit delay below the minimum can be rejected.**
+  - A batch stores only its effective delay, `max(MIN_DELAY_BETWEEN_EMAILS_MS, requested delay)`. Neither the requested delay nor the minimum in effect at creation is stored.
+  - Example: a request asks for `delayBetweenMs: 500` while the minimum is 2000, so the batch stores 2000. The minimum is then changed to 3000. Replaying the same request with the same `Idempotency-Key` compares 500 (now effectively 3000) with the stored 2000, and gets `409 IDEMPOTENCY_KEY_REUSED` instead of the original batch.
+  - No duplicate batch is created. Without a schema change the system cannot always tell an identical request from a changed one. Replays that omit the delay, or that send a delay at or above the minimum, are not affected.
 - **Graceful shutdown on Windows needs a real Ctrl+C.** When the process runs under `tsx watch` (`npm run dev:*`), Ctrl+C is relayed to the child with `child.kill()`, which on Windows terminates it without running the shutdown handler. Use the compiled build (`npm run build`, then `node dist/worker/index.js`) to observe a clean shutdown. A parent process can also request shutdown with the IPC message `{ "type": "shutdown" }`, which the automated tests use.
 
 ## Evidence
@@ -168,3 +165,13 @@ The limiter itself is tested against Redis with a fixed clock (`test/integration
 - **No application defect observed:** every observed behaviour matched the guarantees in this document.
 - **Diagnostics:** both scenarios print a state snapshot on failure (`backend/test/helpers/reliability.ts`, `backend/test/reliability/smtp-failures.test.ts`): job state and counters, email row, event history, SMTP sink counts, and worker exit state with recent log lines. If either scenario fails again, keep the full test output and run the suite with no other test or worker processes using the test database or Redis DB 15.
 - **Not related:** the later fix to the test helper's shutdown timer (`backend/test/helpers/processes.ts`) only stopped test-file processes from staying alive about 60 s after their tests. It does not explain or resolve this failure.
+
+### Resolved: a timing assumption in one integration test (not an application defect)
+
+This is separate from the two unresolved failures above, which remain unexplained.
+
+- **What happened:** on 2026-10-25 the integration test "does not send a deferred email that was cancelled meanwhile" (`backend/test/integration/email-send-processor.test.ts`) failed once in a full run: it expected 1 email sent and saw 2. It passed in 10 isolated runs straight after.
+- **Cause (confirmed):** the test used the current time as its clock without aligning it to a rate-limit window. The worker treats a send slot less than 250 ms away as due now (`DUE_TOLERANCE_MS`). When the clock fell in the last 250 ms of a minute, the second email's deferred slot (the start of the next minute) counted as due, so it was sent at once, in the next window. Estimated from that timing window (250 ms out of every 60 s), about 0.4 % of runs would be affected; this is an estimate, not a measured failure rate.
+- **Reproduction:** a copy of the test with the clock pinned 100 ms before a window boundary reproduced the failure (2 sent); with the clock in the middle of a window it passed (1 sent).
+- **Not an application defect:** the limit held, because the second email was counted in the next window. Only the test's expectation depended on the time of day the test ran.
+- **Fix (test only):** the test clock is now aligned to 1 s after the start of a rate-limit window, like the neighbouring rate-limit tests (`clock = Math.floor(clock / WINDOW) * WINDOW + 1000`). This makes the test deterministic with respect to the window-boundary timing: its clock can no longer fall within 250 ms of a boundary. The test then passed 20 of 20 isolated runs; that confirms the fix in practice but is not on its own proof that no other cause could make the test fail.

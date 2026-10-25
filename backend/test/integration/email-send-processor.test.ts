@@ -22,7 +22,7 @@ let processEmail: ReturnType<typeof createEmailSendProcessor>;
 const redis = new Redis(testRedisUrl(), { maxRetriesPerRequest: 1 });
 let limiterPrefix: string;
 
-/** Phase 4 behaviour tests run with no gap and generous limits, so rate limiting never interferes. */
+/** Send-behaviour tests run with no gap and generous limits, so rate limiting never interferes. */
 const NO_LIMITS: RateLimitConfig = { minDelayBetweenEmailsMs: 0, maxPerSenderPerWindow: 10_000, maxGlobalPerWindow: 0, windowMs: 3_600_000 };
 
 function limiterFor(rateLimits: RateLimitConfig): SendSlotLimiter {
@@ -311,6 +311,7 @@ describe('rate limits in the send lifecycle', () => {
   });
 
   it('does not send a deferred email that was cancelled meanwhile', async () => {
+    clock = Math.floor(clock / WINDOW) * WINDOW + 1000;
     const run = makeProcessor(limits({ maxPerSenderPerWindow: 1 }));
     const { first, second } = await twoEmailsDueNow();
     await run(first.id);

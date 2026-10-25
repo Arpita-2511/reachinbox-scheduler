@@ -2,7 +2,7 @@
 import { fork, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TEST_RATE_LIMIT_ENV, testDatabaseUrl, testRedisUrl } from './integration.js';
+import { TEST_ENV_OVERRIDES, testDatabaseUrl, testRedisUrl } from './integration.js';
 import { TEST_ENCRYPTION_KEY, TEST_SESSION_SECRET } from './test-env.js';
 
 const backendDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -35,7 +35,7 @@ export function childEnv(overrides: Record<string, string> = {}): NodeJS.Process
     RECONCILE_INTERVAL_MS: '2000',
     SEND_BACKOFF_MS: '500',
     PROCESSING_LEASE_MS: '10000',
-    ...TEST_RATE_LIMIT_ENV,
+    ...TEST_ENV_OVERRIDES,
     ...overrides,
   };
 }

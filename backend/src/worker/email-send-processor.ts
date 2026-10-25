@@ -316,7 +316,7 @@ export function createEmailSendProcessor({
       );
     } catch (err) {
       const outcome = await recordFailure(emailId, attempt, err);
-      // D2: a retry needs a new slot (the failed attempt still counts). Otherwise the slot is used up.
+      // A retry needs a new slot (the failed attempt still counts). Otherwise the slot is used up.
       await releaseReservation(email, outcome.kind === 'retry' ? 'retry' : 'consume', reservation.slotMs);
       return outcome;
     }

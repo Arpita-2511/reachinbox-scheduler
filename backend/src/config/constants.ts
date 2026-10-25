@@ -1,4 +1,4 @@
-/** Seeded user for development before Google OAuth exists (Phase 6). Never used in production. */
+/** Seeded user for development and tests (db:seed, dev login). Never used in production. */
 export const DEV_USER = {
   email: 'dev@reachinbox.local',
   name: 'Dev User',

@@ -159,7 +159,7 @@ export function createBatchService({ prisma, enqueuer, logger, rateLimits }: Bat
       existing.body === input.body &&
       existing.startAt.getTime() === input.scheduledAt.getTime() &&
       // An omitted delay is not compared: its effective value depends on the configuration at
-      // creation time (and was stored as 0 before Phase 5), so a recomputed value may differ.
+      // creation time (and older batches stored 0), so a recomputed value may differ.
       (input.delayBetweenMs === undefined ||
         existing.delayBetweenMs === input.delayBetweenMs ||
         existing.delayBetweenMs === effectiveBatchDelay(input.delayBetweenMs, rateLimits)) &&

@@ -10,7 +10,7 @@ describe('parseRoute', () => {
     assert.deepEqual(parseRoute('/sent'), { name: 'sent' });
     assert.deepEqual(parseRoute('/compose'), { name: 'compose' });
     assert.deepEqual(parseRoute('/login'), { name: 'login' });
-    assert.deepEqual(parseRoute('/emails/01a1703e-1ced-73c8-946d-8f4fdc0f7c09'), { name: 'email', id: '01a1703e-1ced-73c8-946d-8f4fdc0f7c09' });
+    assert.deepEqual(parseRoute('/emails/0190f6a2-3b4c-7d5e-8f60-123456789abc'), { name: 'email', id: '0190f6a2-3b4c-7d5e-8f60-123456789abc' });
   });
 
   it('does not treat a malformed email id as a detail page', () => {

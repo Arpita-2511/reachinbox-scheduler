@@ -16,11 +16,10 @@ loadDotenvFile();
 export const TEST_ADMIN_EMAIL = 'admin@test.local';
 
 /**
- * Isolated rate-limit settings for tests (never the developer's .env): a small sender gap and
- * generous limits, so tests that are not about limits are not slowed or deferred by them.
- * Rate-limit tests set their own, deliberately small limits.
+ * Settings every test process uses instead of the developer's .env: a small sender gap and generous
+ * limits (rate-limit tests set their own), no real Google/Slack credentials, and a test-only search index.
  */
-export const TEST_RATE_LIMIT_ENV = {
+export const TEST_ENV_OVERRIDES = {
   WORKER_CONCURRENCY: '5',
   MIN_DELAY_BETWEEN_EMAILS_MS: '100',
   MAX_EMAILS_PER_HOUR_PER_SENDER: '10000',
@@ -64,7 +63,7 @@ export function integrationConfig(overrides: Record<string, string> = {}): AppCo
     ENCRYPTION_KEY: TEST_ENCRYPTION_KEY,
     ADMIN_EMAILS: TEST_ADMIN_EMAIL,
     DEV_LOGIN_ENABLED: 'true',
-    ...TEST_RATE_LIMIT_ENV,
+    ...TEST_ENV_OVERRIDES,
     ...overrides,
   });
 }

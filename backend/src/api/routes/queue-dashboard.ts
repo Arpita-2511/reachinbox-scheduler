@@ -45,7 +45,8 @@ export function queueDashboardRouter({ queues, requireAuth, loginUrl }: { queues
   createBullBoard({
     queues: queues.map((queue) => new BullMQAdapter(queue, { readOnlyMode: true, allowRetries: false, description: DESCRIPTIONS[queue.name] ?? '' })),
     serverAdapter,
-    options: { uiConfig: { boardTitle: 'ReachInbox queues' } },
+    // An empty logo path hides Bull Board's default logo next to the title.
+    options: { uiConfig: { boardTitle: 'ReachInbox queues', boardLogo: { path: '' } } },
   });
 
   const router = Router();

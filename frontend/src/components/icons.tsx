@@ -26,7 +26,6 @@ export const ArrowLeftIcon = icon(['M19 12H5', 'm12 19-7-7 7-7']);
 export const PaperclipIcon = icon(['m21 11-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9']);
 export const UploadIcon = icon(['M12 15V3', 'm7 8 5-5 5 5', 'M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4']);
 export const TrashIcon = icon(['M3 6h18', 'M8 6V4h8v2', 'M19 6l-1 14H6L5 6', 'M10 11v6', 'M14 11v6']);
-export const ArchiveIcon = icon(['M3 4h18v4H3z', 'M5 8v12h14V8', 'M10 12h4']);
 export const CalendarIcon = icon(['M3 9h18', 'M8 3v4', 'M16 3v4'], () => <rect x="3" y="5" width="18" height="16" rx="2" />);
 export const XIcon = icon(['M18 6 6 18', 'm6 6 12 12']);
 export const ExternalIcon = icon(['M14 4h6v6', 'M20 4 10 14', 'M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5']);

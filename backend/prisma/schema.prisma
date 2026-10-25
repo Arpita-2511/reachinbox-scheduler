@@ -154,8 +154,9 @@ model EmailEvent {
   @@map("email_events")
 }
 
-/// Transactional outbox: written in the same transaction as the data it describes,
-/// then published to BullMQ / Elasticsearch by the worker. Recovers from crashes between the two.
+/// Transactional outbox: written in the same transaction as the emails it describes, then published
+/// to BullMQ (by the API at once, or by the worker's relay after a crash). Only ENQUEUE_EMAIL is used;
+/// INDEX_EMAIL is unused because search indexing follows emails.updated_at instead.
 model OutboxMessage {
   id          BigInt     @id @default(autoincrement())
   kind        OutboxKind

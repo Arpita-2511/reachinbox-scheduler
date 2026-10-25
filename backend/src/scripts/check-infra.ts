@@ -1,4 +1,4 @@
-// Phase 1 infrastructure check: verifies PostgreSQL, Redis and Elasticsearch are
+// Infrastructure check: verifies PostgreSQL, Redis and Elasticsearch are
 // reachable with the settings from the root .env file and configured as expected.
 // Usage (from backend/):  npm run check:infra
 import path from 'node:path';

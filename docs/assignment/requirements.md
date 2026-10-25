@@ -1,5 +1,7 @@
 # Requirements and Acceptance Criteria
 
+> **Planning document.** Written before implementation to map the brief to acceptance criteria and record interpretations; the Status column was not maintained during development. For what was built, how it was verified and the known limitations, see the [README](../../README.md).
+
 Source of truth: [`brief.md`](./brief.md). Each requirement cites the brief line(s) it comes from (`Lnn`).
 Where the brief is ambiguous, the interpretation used is recorded under **Interpretations** and is referenced by ID.
 
@@ -128,10 +130,10 @@ The brief doesn't state these explicitly, but they're needed to meet "production
 |---|---|---|---|
 | I-01 | Global or per-sender limit (L87–L88) | **Per sender** (`MAX_EMAILS_PER_HOUR_PER_SENDER`) is the main limit. An optional global `MAX_EMAILS_PER_HOUR` exists, off by default (`0`) | L88 says multiple senders must be supported, and L99 refers to "a sender's hourly limit" |
 | I-02 | How the compose form's "Hourly limit" (L153) relates to the env limit | The compose value caps that batch and can never exceed the env sender limit. Both checks apply | Keeps env as the operator ceiling (L89) while honouring the form field |
-| I-03 | How a sender is chosen; the compose fields (L146–L153) list no sender | Each user owns one or more Ethereal senders. Compose has a sender picker if the Figma design allows; otherwise the user's default sender is used. **To confirm with the Figma exports** | L62 requires multiple senders. Per-user ownership makes "notify their Slack" (L99) clear |
+| I-03 | How a sender is chosen; the compose fields (L146–L153) list no sender | Each user owns one or more Ethereal senders. Compose has a sender picker ("From", as in the Figma design); the first active sender is preselected | L62 requires multiple senders. Per-user ownership makes "notify their Slack" (L99) clear |
 | I-04 | "Not duplicated" (L66, L123, L124) vs crashes during SMTP sending | **At-most-once automatic sending.** An email whose outcome is unknown (crash after SMTP accepted it, before the result was saved) is marked `UNKNOWN` rather than resent, and the user can retry it manually. Each email carries a fixed `Message-ID` so any duplicate can be spotted | Exactly-once SMTP delivery is impossible. The brief puts not re-sending first |
 | I-05 | "Preserving order as much as possible" (L95) | Slots are handed out in the order jobs are released. With concurrency > 1, jobs released in the same instant may swap places by at most one slot | Strict ordering would require concurrency 1, which conflicts with L76 |
-| I-06 | Sent table status only `sent`/`failed` (L169) | Backend states `FAILED`, `UNKNOWN` and `CANCELLED` all display as `failed`, with the reason in a tooltip | Keeps the UI as specified without hiding the backend's real state |
+| I-06 | Sent table status only `sent`/`failed` (L169) | The Sent view shows `SENT` ("Sent"), `FAILED` ("Failed") and `UNKNOWN` ("Unconfirmed": delivery could not be confirmed, never retried automatically), with the error under the status. `CANCELLED` emails appear in neither list | Keeps the brief's sent/failed split without hiding the backend's real state |
 | I-07 | "No cron" (L115–L119) vs background maintenance loops | Email send times are decided only by BullMQ delayed jobs. The outbox relay and the startup reconciler are recovery mechanisms, not schedulers, and use no cron library | L117 bans cron libraries and OS cron. It doesn't ban recovery |
 | I-08 | React or Next.js (L42) | Vite + React SPA with the Vite dev proxy to Express | The backend must be Express (L35), so Next.js server features would duplicate it |
 | I-09 | Who sees the BullMQ dashboard (L63) | Signed-in users listed in `ADMIN_EMAILS`, read-only | Prevents exposing job data or admin controls |
@@ -142,4 +144,4 @@ The brief doesn't state these explicitly, but they're needed to meet "production
 
 | ID | Item | Blocks |
 |---|---|---|
-| O-01 | Export the Figma frames to `docs/assignment/figma/` | UI-05, UI-09, confirming I-03 (Phase 8 sign-off only) |
+| O-01 | ~~Export the Figma frames to `docs/assignment/figma/`~~ **Closed:** the design screenshots were supplied during development and the UI follows them (differences are listed in the README); the frames were not added to the repository | UI-05, UI-09, I-03 |

@@ -9,13 +9,13 @@ export function senderWindowLimit(senderHourlyLimit: number | null, config: Conf
     : config.maxPerSenderPerWindow;
 }
 
-/** Gap between consecutive emails of one batch: never below the sender-wide minimum (D3). */
+/** Gap between consecutive emails of one batch: never below the sender-wide minimum. */
 export function effectiveBatchDelay(requestedMs: number | undefined, config: Config): number {
   return Math.max(config.minDelayBetweenEmailsMs, requestedMs ?? 0);
 }
 
 /**
- * Limits that apply to one stored batch. Batches created before Phase 5 stored 0 for both values
+ * Limits that apply to one stored batch. Batches created by earlier versions stored 0 for both values
  * ("not configured"); they get the sender's limit and the sender-wide minimum gap.
  */
 export function batchRateSettings(

@@ -11,7 +11,7 @@ export interface AuthUser {
 
 declare global {
   namespace Express {
-    // Declared the same way as @types/passport so the two stay compatible in Phase 6.
+    // Same shape as @types/passport's declaration, so Passport's `req.user` and ours merge.
     interface User extends AuthUser {}
     interface Request {
       user?: User;
